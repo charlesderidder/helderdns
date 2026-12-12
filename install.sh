@@ -97,9 +97,16 @@ make_lxc() {
         pveam download "$templates" "$template"
     fi
     say "Maak onprivileged LXC $id (2 cores, 1536 MiB RAM, 6 GiB op $disk, $bridge, $ip)."
-    pct create "$id" "$templates:vztmpl/$template" --hostname helderdns --ostype debian --unprivileged 1 \
-        --rootfs "$disk:6" --cores 2 --memory 1536 --swap 512 --net0 "$net" --nameserver "$dns" \
-        --onboot 1 --description 'HelderDNS - lokaal DNS-filter met HTTPS-beheer op poort 8443.'
+    # pct create extracts Debian templates. A restrictive inherited umask can leave
+    # /etc at 0700 (tar may create it before its archived directory entry), which
+    # prevents APT's _apt user from reading /etc/resolv.conf. Use normal extraction
+    # permissions for this subprocess only; keep the installer's temp files private.
+    (
+        umask 022
+        pct create "$id" "$templates:vztmpl/$template" --hostname helderdns --ostype debian --unprivileged 1 \
+            --features nesting=1,keyctl=1 --rootfs "$disk:6" --cores 2 --memory 1536 --swap 512 --net0 "$net" --nameserver "$dns" \
+            --onboot 1 --description 'HelderDNS - lokaal DNS-filter met HTTPS-beheer op poort 8443.'
+    )
     CREATED=$id
     pct start "$id"
     say 'Wacht op systemd en het IPv4-adres van de container.'
@@ -134,7 +141,7 @@ main() {
         check_lxc
         if ! command -v curl >/dev/null || [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
             export DEBIAN_FRONTEND=noninteractive
-            apt-get -o Acquire::Retries=3 update
+            apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
             apt-get -y --no-install-recommends install ca-certificates curl
         fi
     fi

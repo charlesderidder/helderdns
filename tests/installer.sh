@@ -43,7 +43,10 @@ timeout(){ shift; "$@"; }
 pct(){
     case $1 in
         list) echo 'VMID Status Lock Name' ;;
-        create) printf '%s\n' "$*" > "$TEMP/create" ;;
+        create)
+            [[ $(umask) == 0022 ]] || { echo "pct create umask was $(umask), expected 0022" >&2; return 1; }
+            printf '%s\n' "$*" > "$TEMP/create"
+            ;;
         start) return 0 ;;
         push) [[ $3 == "$TEMP/project.tar.gz" && $4 == /var/tmp/helderdns.mock1234/project.tar.gz ]] ;;
         exec)
@@ -62,7 +65,7 @@ pct(){
 unset HD_CTID HD_IP HD_STORAGE HD_TEMPLATES HD_BRIDGE HD_GW HD_VLAN HD_BOOT_DNS
 make_lxc >/dev/null
 grep -Fq 'create 137 local:vztmpl/debian-13-standard_13.10-1_amd64.tar.zst' "$TEMP/create"
-grep -Fq -- '--unprivileged 1 --rootfs local-lvm:6' "$TEMP/create"
+grep -Fq -- '--unprivileged 1 --features nesting=1,keyctl=1 --rootfs local-lvm:6' "$TEMP/create"
 grep -Fq 'bridge=vmbr0,type=veth,ip=dhcp' "$TEMP/create"
 HD_CTID=401 HD_IP=192.168.88.10/24 HD_GW=192.168.88.1 HD_VLAN=30 HD_BRIDGE=vmbr1 HD_STORAGE=data make_lxc >/dev/null
 grep -Fq 'create 401 ' "$TEMP/create"

@@ -34,7 +34,7 @@ Als de repository al bestaat, gebruik je de bestaande Git-remote en push je naar
 - UDP én TCP poort **53** vrij in de LXC, HTTPS TCP poort **8443** bereikbaar vanaf je beheernetwerk. Upstream DNS-over-TLS gebruikt uitgaand TCP 853; gewone upstream-DNS gebruikt UDP/TCP 53.
 - De router/firewall laat DNS en beheer vanaf de bedoelde LAN-netwerken toe en blokkeert ze vanaf het internet. Stel de router eerst in met een **onafhankelijke bootstrap-DNS-server**; stuur de DNS van de LXC niet terug naar HelderDNS zelf.
 
-De helper maakt een container met 2 cores, 1536 MiB RAM, 512 MiB swap, 6 GiB schijf, DHCP op `vmbr0`, autostart en een Debian 13-template. De standaard upstream voor het downloaden van het template is `9.9.9.9`. Deze containernaam en versie kunnen niet door een tweede container met dezelfde naam op dezelfde node worden aangemaakt.
+De helper maakt een unprivileged container met `nesting=1,keyctl=1` (voor systemd in Debian 13), 2 cores, 1536 MiB RAM, 512 MiB swap, 6 GiB schijf, DHCP op `vmbr0`, autostart en een Debian 13-template. De bootstrap-DNS-server is standaard `9.9.9.9` (`HD_BOOT_DNS` aanpassen als jouw netwerk die niet rechtstreeks bereikbaar maakt). Een onvolledige `apt-get update` stopt met een fout in plaats van door te gaan met ontbrekende pakketindexen. Deze containernaam en versie kunnen niet door een tweede container met dezelfde naam op dezelfde node worden aangemaakt.
 
 ## 3. Installeren met één opdracht vanaf de Proxmox-node
 
@@ -221,6 +221,7 @@ systemctl restart helderdns
 | Namen blijven geblokkeerd na wijziging | Wis de HelderDNS-cache, hernieuw client-DNS-cache en wacht op eerder gecachte antwoorden buiten HelderDNS. |
 | Lijst downloadt niet | Controleer uitgaand HTTPS/tijd op LXC en lijst-URL. De laatste geldige versie blijft actief. |
 | Proxmox-helper stopt bij template/storage | Update Proxmox/template-index, controleer `pvesm status` en kies de juiste `HD_STORAGE`/`HD_TEMPLATES`; template moet Debian 13 amd64 zijn. |
+| `apt-get update` meldt `Temporary failure resolving` | Controleer als eerste `namei -l /etc/resolv.conf` en leesbaarheid als `_apt`. In de CT hoort `/etc` minimaal `0755` te zijn. Oudere HelderDNS-helpers konden door de geërfde host-umask `077` bij `pct create` deze map onbedoeld op `0700` zetten; herstel in de CT met `chmod 0755 /etc`. Vergelijk daarna `nameserver`, `net0`, `ip route` en DNS-testen met een werkende LXC. |
 
 ## 12. Reikwijdte en veiligheid
 

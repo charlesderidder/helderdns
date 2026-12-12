@@ -43,7 +43,7 @@ main() {
     flock -n 8 || die 'Er loopt al een installatie in deze LXC.'
     trap cleanup EXIT
     say 'Installeer de Debian-pakketten in de LXC.'
-    apt-get -o Acquire::Retries=3 update
+    apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update || die 'apt-get update is mislukt. Controleer DNS, default route, firewall en tijd in de LXC.'
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
         ca-certificates curl openssl iproute2 util-linux passwd golang-go gcc libc6-dev libsqlite3-dev pkg-config
     if systemctl is-active --quiet helderdns.service; then RUNNING=1; fi
