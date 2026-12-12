@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="nl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f5f7fa" />
+    <title>HelderDNS</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <link rel="preload" href="/inter.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/stijl.css" />
+    <script defer src="/icons.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <noscript>Schakel JavaScript in voor het HelderDNS-dashboard.</noscript>
+    <div id="loading"><img alt="HelderDNS" src="/logo.svg" width="52" /><span>HelderDNS laden…</span></div>
+    <div id="login" hidden>
+      <form id="loginForm" class="panel">
+        <div class="brand">
+          <img src="/logo.svg" alt="" /><span>Helder<b>DNS</b></span>
+        </div>
+        <h1>Welkom terug</h1>
+        <p>Log in om je DNS-server te beheren.</p>
+        <label class="field"
+          >Beheerwachtwoord
+          <span class="password"
+            ><input
+              type="password"
+              name="password"
+              id="loginPassword"
+              required
+              maxlength="256"
+              autocomplete="current-password" /><button
+              type="button"
+              data-action="eye"
+              class="bare"
+              aria-label="Wachtwoord tonen"
+            ></button
+          ></span>
+        </label>
+        <div id="loginError" role="alert" class="form-error"></div>
+        <button class="btn primary" type="submit">Inloggen</button>
+        <small>Je eerste wachtwoord staat in het installatiescherm van de container.</small>
+      </form>
+    </div>
+    <div id="app" hidden>
+      <div class="shade" data-action="close-menu"></div>
+      <aside class="sidebar" id="side">
+        <div class="brand">
+          <img src="/logo.svg" alt="" /><span>Helder<b>DNS</b></span
+          ><button data-action="close-menu" class="bare mobile" aria-label="Menu sluiten"></button>
+        </div>
+        <nav aria-label="Hoofdnavigatie" id="nav"></nav>
+        <div class="sideBottom" id="sideBottom"></div>
+      </aside>
+      <main>
+        <div class="wrap">
+          <div class="mobile mast">
+            <button data-action="menu" class="iconBtn" aria-label="Menu openen"></button>
+            <div class="brand">
+              <img src="/logo.svg" alt="" /><span>Helder<b>DNS</b></span>
+            </div>
+            <div id="compactStatus"></div>
+          </div>
+          <header id="top"></header>
+          <div id="notices"></div>
+          <div id="content"></div>
+        </div>
+      </main>
+    </div>
+    <dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

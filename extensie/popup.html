@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="nl">
+  <meta charset="utf-8" /><title>Formulierwacht</title>
+  <style>
+    body {
+      width: 335px;
+      margin: 18px;
+      font: 13px/1.55 system-ui;
+      color: #182b3b;
+    }
+    h1 {
+      font-size: 19px;
+      letter-spacing: -0.6px;
+      margin: 0;
+    }
+    h1 span {
+      color: #008d70;
+    }
+    p,
+    small {
+      color: #576878;
+    }
+    ul {
+      max-height: 275px;
+      list-style: none;
+      overflow: auto;
+      padding: 0;
+    }
+    li {
+      padding: 9px 0;
+      border-top: 1px solid #e6eced;
+      overflow-wrap: anywhere;
+    }
+    b,
+    small {
+      display: block;
+    }
+    button,
+    a {
+      font: inherit;
+      font-weight: 600;
+      display: inline-block;
+      border: none;
+      background: #07856d;
+      color: #fff;
+      text-decoration: none;
+      padding: 8px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button {
+      background: #f3f6f7;
+      color: #354654;
+      margin-left: 8px;
+    }
+    [hidden] {
+      display: none;
+    }
+  </style>
+  <h1>Helder<span>DNS</span> · Formulierwacht</h1>
+  <p>
+    Een melding betekent dat er een onveilig wachtwoordformulier stond, niet dat er iets is ingevuld. Alleen
+    lokaal: domein, laatste dag (UTC) en reden.
+  </p>
+  <ul id="rows"></ul>
+  <a id="save" hidden download="formulierwacht.json">Rapport bewaren</a
+  ><button id="clear" hidden>Wis alles</button>
+  <p>Importeer het JSON-bestand in HelderDNS → Veiligheid → Formulieren. Houd het rapport privé.</p>
+  <script src="popup.js"></script>
+</html>

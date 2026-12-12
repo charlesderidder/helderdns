@@ -1,0 +1,20 @@
+HelderDNS · Formulierwacht voor Chromium (Chrome of Edge, Manifest V3)
+
+Alleen voor je eigen browser of met uitdrukkelijke toestemming. Pak de map uit,
+ga naar chrome://extensions of edge://extensions, schakel Ontwikkelaarsmodus
+in, kies 'Uitgepakte extensie laden' en selecteer de map met manifest.json.
+Herlaad open pagina's. Bij een onveilige combinatie zie je een waarschuwing.
+
+De uitbreiding mag op HTTP- en HTTPS-pagina's de aanwezigheid van een
+wachtwoordveld en het soort formulierbestemming controleren. Er is geen
+invoer- of verzendcontrole. De extensie verstuurt geen rapporten. Klik op
+het extensiepictogram voor de laatste 200 combinaties van host en reden,
+een lokaal JSON-rapport of wissen. Alleen de laatste datum (UTC) per
+combinatie wordt bewaard, tot verwijdering of verdringing door nieuwe meldingen.
+Een export blijft op schijf tot je het bestand zelf verwijdert.
+
+Beperking: alleen het hoofddocument en normale HTML. Geen controle van
+frames, gesloten shadow-DOM, incognito, JavaScript-verzending, dynamische
+bestemmingen of het werkelijke transport. Geen melding is geen veiligheidsgarantie.
+De waarschuwing blokkeert verzending niet en kan door een pagina worden verborgen.
+Verwijderen kan op dezelfde extensiepagina. De MIT-licentie van HelderDNS geldt.

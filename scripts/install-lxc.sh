@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Alleen in de container. Bewaar instellingen en historie bij herinstalleren.
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+DATA=/var/lib/helderdns
+BIN=/usr/local/bin/helderdns
+UNIT=/etc/systemd/system/helderdns.service
+ENVFILE=/etc/default/helderdns
+BUILD=''; BACKUP=''; SWITCH=0; RUNNING=0
+say() { printf '\n  [HelderDNS] %s\n' "$*"; }
+die() { printf '\n  Fout: %s\n' "$*" >&2; exit 1; }
+as_service() { (cd / && runuser -u helderdns -- env -i PATH="$PATH" HOME="$DATA" "$BIN" "$@"); }
+cleanup() {
+    local rc=$?
+    set +e
+    if ((rc!=0 && SWITCH==1)); then
+        printf '\n  Nieuwe dienst niet gestart. Controleer: journalctl -u helderdns -n 50\n' >&2
+        systemctl stop helderdns.service >/dev/null 2>&1
+        if [[ -s $BACKUP/old-bin && -s $BACKUP/old-unit ]]; then
+            install -m 0755 "$BACKUP/old-bin" "$BIN"
+            install -m 0644 "$BACKUP/old-unit" "$UNIT"
+            systemctl daemon-reload
+            if ((RUNNING)); then systemctl start helderdns.service; fi
+            say 'Oude binary en unit teruggezet. Controleer de dienst.'
+        else
+            printf '  Herstel zo nodig na installatie het wachtwoord met de stappen uit installatie.md.\n' >&2
+        fi
+    fi
+    if [[ -n $BUILD && $BUILD == /var/tmp/hd-build.* ]]; then rm -rf -- "$BUILD"; fi
+    if [[ -n $BACKUP && $BACKUP == /var/tmp/hd-stage.* ]]; then rm -rf -- "$BACKUP"; fi
+}
+main() {
+    [[ $EUID == 0 && $(systemd-detect-virt --container 2>/dev/null || true) == lxc ]] || die 'Alleen uitvoeren als root in een LXC.'
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    [[ $ID == debian && $VERSION_ID == 13 ]] || die 'Debian 13 is vereist.'
+    [[ -d /run/systemd/system ]] || die 'Geen systemd gevonden.'
+    [[ ${HD_LAN:-} =~ ^[a-fA-F0-9:.,/]*$ && ${HD_ADMIN:-} =~ ^[a-fA-F0-9:.,/]*$ ]] || die 'Gebruik komma-gescheiden CIDR-netwerken, zonder spaties.'
+    exec 8>/run/helderdns-setup.lock
+    flock -n 8 || die 'Er loopt al een installatie in deze LXC.'
+    trap cleanup EXIT
+    say 'Installeer de Debian-pakketten in de LXC.'
+    apt-get -o Acquire::Retries=3 update
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+        ca-certificates curl openssl iproute2 util-linux passwd golang-go gcc libc6-dev libsqlite3-dev pkg-config
+    if systemctl is-active --quiet helderdns.service; then RUNNING=1; fi
+    if ((RUNNING==0)); then
+        local used
+        used=$(ss -H -lntu '( sport = :53 or sport = :8443 )')
+        [[ -z $used ]] || die 'Poort 53 of 8443 is al bezet. Gebruik een schone LXC. Geen andere dienst is uitgeschakeld.'
+    fi
+    if ! id helderdns >/dev/null 2>&1; then
+        useradd --system --user-group --home-dir "$DATA" --no-create-home --shell /usr/sbin/nologin helderdns
+    fi
+    [[ $(id -u helderdns) != 0 && $(id -gn helderdns) == helderdns ]] || die 'Onverwachte bestaande gebruiker helderdns.'
+    install -d -m 0700 -o helderdns -g helderdns "$DATA"
+    install -d -m 0755 /usr/local/bin /etc/default
+    BUILD=$(mktemp -d /var/tmp/hd-build.XXXXXXXX)
+    BACKUP=$(mktemp -d /var/tmp/hd-stage.XXXXXXXX)
+    say 'Compileer de vastgelegde Go-versies zonder rootrechten. Dit kan enkele minuten duren.'
+    cp -R "$DIR"/go.mod "$DIR"/go.sum "$DIR"/*.go "$DIR"/web "$DIR"/extensie "$BUILD/"
+    chown -R nobody:nogroup "$BUILD"
+    (cd "$BUILD" && runuser -u nobody -- env -i HOME="$BUILD" PATH=/usr/bin:/bin GOTOOLCHAIN=local \
+        GOPROXY=https://proxy.golang.org GOFLAGS=-modcacherw CGO_ENABLED=1 GOMAXPROCS=2 GOMEMLIMIT=750MiB \
+        bash -ec 'go build -buildvcs=false -mod=readonly -trimpath -tags libsqlite3 -ldflags="-s -w" -o ./helderdns . && go mod verify')
+    cmp -s "$DIR/go.sum" "$BUILD/go.sum" || die 'Go-controlebestand onverwacht veranderd.'
+    if [[ ! -e $ENVFILE ]]; then
+        {
+            printf '# Reeksen in CIDR-notatie. Na een wijziging: systemctl restart helderdns\n'
+            printf 'HD_LAN=%s\n' "${HD_LAN:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10}"
+            if [[ -n ${HD_ADMIN:-} ]]; then printf 'HD_ADMIN=%s\n' "$HD_ADMIN"; else printf '# HD_ADMIN=192.168.88.0/24\n'; fi
+        } > "$ENVFILE"
+    fi
+    say 'Installeer de dienst, beheerlogin en het HTTPS-certificaat.'
+    if [[ -s $BIN ]]; then cp -p "$BIN" "$BACKUP/old-bin"; fi
+    if [[ -s $UNIT ]]; then cp -p "$UNIT" "$BACKUP/old-unit"; fi
+    if ((RUNNING)); then systemctl stop helderdns.service; fi
+    SWITCH=1
+    install -o root -g root -m 0755 "$BUILD/helderdns" "$BIN"
+    install -o root -g root -m 0644 "$DIR/scripts/helderdns.service" "$UNIT"
+    as_service init > "$BACKUP/first"
+    systemctl daemon-reload
+    systemctl enable --now helderdns.service
+    local ok=0 address
+    for _ in {1..20}; do
+        if as_service check > "$BACKUP/check" 2>&1; then ok=1; break; fi
+        sleep 1
+    done
+    if ((ok==0)); then cat "$BACKUP/check" >&2; die 'De lokale zelftest is mislukt.'; fi
+    SWITCH=0
+    address=$(ip -o -4 addr show scope global | awk 'NR==1{split($4,a,"/");print a[1]}')
+    say "Klaar: HelderDNS $(as_service version)"
+    cat "$BACKUP/check"
+    printf '\n  Dashboard: https://%s:8443/\n  DNS:       %s (UDP en TCP 53)\n' "${address:-<LXC-IP>}" "${address:-<LXC-IP>}"
+    printf '  Vergelijk deze vingerafdruk met het certificaat in de browser:\n  '
+    openssl x509 -noout -fingerprint -sha256 -in "$DATA/web.crt"
+    if [[ -s $BACKUP/first ]]; then cat "$BACKUP/first"; else printf '\n  Je bestaande wachtwoord en gegevens zijn behouden.\n'; fi
+    printf '  Test eerst één apparaat. Daarna: MikroTik > IP > DHCP Server > Networks.\n  Zie installatie.md voor netwerk, privacy, updates en herstel.\n'
+}
+main "$@"

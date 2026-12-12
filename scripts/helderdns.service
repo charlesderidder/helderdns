@@ -1,0 +1,28 @@
+[Unit]
+Description=HelderDNS - DNS-filter en HTTPS-beheer
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=90
+StartLimitBurst=6
+
+[Service]
+Type=simple
+User=helderdns
+Group=helderdns
+WorkingDirectory=/var/lib/helderdns
+EnvironmentFile=-/etc/default/helderdns
+ExecStart=/usr/local/bin/helderdns serve
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=35
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictRealtime=yes
+LockPersonality=yes
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

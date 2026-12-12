@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: true
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Verify Go modules
+        run: go mod verify
+      - name: Go tests with race detector
+        run: go test -race -count=1 -tags libsqlite3 ./...
+      - name: Static Go analysis
+        run: go vet -tags libsqlite3 ./...
+      - name: Shell syntax and lint
+        run: |
+          bash -n install.sh scripts/install-lxc.sh tests/installer.sh
+          shellcheck -x install.sh scripts/install-lxc.sh tests/installer.sh
+      - name: Mocked installer contract test
+        run: bash tests/installer.sh

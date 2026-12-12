@@ -1,0 +1,12 @@
+# Local binaries and Go test artifacts
+/helderdns
+*.test
+*.out
+
+# Local HelderDNS state, secrets, and self-signed keys
+/data/
+*.sqlite3
+config.json
+beheer.json
+web.crt
+web.key
