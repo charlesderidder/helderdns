@@ -1,6 +1,6 @@
 # Beveiligingsbeleid
 
-HelderDNS is bedoeld voor gebruik op een vertrouwd LAN. Exposeer poort 8443 en DNS-poort 53 niet rechtstreeks naar het internet. Beperk dashboardtoegang via je firewall en `HD_ADMIN`. Bescherm backups; die bevatten DNS-historie, een wachtwoordhash en de private HTTPS-sleutel.
+HelderDNS is bedoeld voor gebruik op een vertrouwd LAN. Exposeer poort 8443 en DNS-poort 53 niet rechtstreeks naar het internet. Beperk dashboardtoegang via je firewall en `HD_ADMIN`. Bescherm backups; die bevatten DNS-historie, account-wachtwoordhashes, eventuele TOTP-geheime sleutels en de private HTTPS-sleutel.
 
 ## Een beveiligingsprobleem melden
 

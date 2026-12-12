@@ -184,6 +184,7 @@ function showLogin() {
   $('#content').replaceChildren();
   $('#login').hidden = false;
   $('#loginForm').reset();
+  $('#loginUsername').value = 'beheerder';
   $('#loginPassword').type = 'password';
   $('[data-action="eye"]').innerHTML = ic('eye', 18);
   $('#loginPassword').focus();
@@ -231,7 +232,11 @@ $('#loginForm').addEventListener('submit', async (e) => {
   b.disabled = true;
   $('#loginError').textContent = '';
   try {
-    await request('login', { password: $('#loginPassword').value });
+    await request('login', {
+      username: $('#loginUsername').value,
+      password: $('#loginPassword').value,
+      code: $('#loginCode').value,
+    });
     e.target.reset();
     await load();
   } catch (err) {
@@ -267,17 +272,20 @@ function sidebar() {
   const off = paused();
   $('#sideBottom').innerHTML =
     `<div class="protect ${off ? 'paused' : ''}"><div class="flex">${ic(off ? 'shield-off' : 'shield-check', 20)}${off ? 'Pauze tot ' + time(S.config.pausedUntil) : 'Bescherming actief'}</div>
-    ${btn(off ? 'resume' : 'pause', off ? 'play' : 'pause', off ? 'Hervatten' : 'Pauzeren', 'compact')}</div>
-    <div class="account flex"><span class="circle">${ic(S.demo ? 'database' : 'user-round', 17)}</span><div class="grow"><b>${S.demo ? 'Demomodus' : 'Beheerder'}</b><small>HelderDNS v${esc(S.version)}</small></div>
+    ${S.user?.role === 'viewer' && !S.demo ? '' : btn(off ? 'resume' : 'pause', off ? 'play' : 'pause', off ? 'Hervatten' : 'Pauzeren', 'compact')}</div>
+    <div class="account flex"><span class="circle">${ic(S.demo ? 'database' : 'user-round', 17)}</span><div class="grow"><b>${S.demo ? 'Demomodus' : esc(S.user.username)}</b><small>${S.demo ? 'HelderDNS' : S.user.role === 'admin' ? 'Beheerder' : 'Alleen-lezen'} · v${esc(S.version)}</small></div>
       ${S.demo ? iconBtn('about', 'info', 'Over deze demo') : iconBtn('logout', 'log-out', 'Uitloggen')}</div>`;
-  $('#compactStatus').innerHTML = iconBtn(
-    off ? 'resume' : 'pause',
-    off ? 'shield-off' : 'shield-check',
-    off ? 'Filter hervatten' : 'Bescherming actief · pauzeren',
-    '',
-    off ? 'bare dangerText' : 'bare greenText',
-    21
-  );
+  $('#compactStatus').innerHTML =
+    S.user?.role === 'viewer' && !S.demo
+      ? ''
+      : iconBtn(
+          off ? 'resume' : 'pause',
+          off ? 'shield-off' : 'shield-check',
+          off ? 'Filter hervatten' : 'Bescherming actief · pauzeren',
+          '',
+          off ? 'bare dangerText' : 'bare greenText',
+          21
+        );
   $('[data-action="menu"]').innerHTML = ic('menu', 20);
   $('.sidebar [data-action="close-menu"]').innerHTML = ic('x');
 }
@@ -301,7 +309,7 @@ function header() {
   if (page === 'apparaten')
     actions += detail()
       ? btn('edit-client', 'pencil', 'Bewerken', '', `data-key="${esc(f.client)}"`)
-      : btn('edit-client', 'plus', 'Apparaat benoemen', 'primary');
+      : ((S.user?.role === 'admin' && !S.demo) ? btn('scan-network', 'radar', 'Netwerk scannen', 'primary') : '') + btn('edit-client', 'plus', 'Apparaat benoemen');
   if (page === 'regels')
     actions =
       btn('check', 'scan-search', 'Domein testen') + btn('rule', 'plus', 'Regel toevoegen', 'primary');
@@ -316,6 +324,15 @@ function header() {
       ) + btn('add-list', 'plus', 'Lijst toevoegen', 'primary');
   if (page === 'lokaal') actions = btn('record', 'plus', 'Record toevoegen', 'primary');
   if (page === 'instellingen' && !S.demo) actions = btn('logout', 'log-out', 'Uitloggen');
+  if (!S.demo && S.user?.role === 'viewer') {
+    actions = showRange
+      ? iconBtn('refresh', 'refresh-cw', 'Nu vernieuwen', '', 'iconBtn', 16) +
+        `<label class="period">${ic('calendar-days', 16)}<select id="range" aria-label="Periode">${opts(ranges, period)}</select>${ic('chevron-down', 15)}</label>`
+      : '';
+    if (page === 'logboek')
+      actions += `<a class="btn" href="/api/log.csv?${esc(params(f))}" title="Tot 20.000 laatste resultaten" download>${ic('download', 16)}CSV</a>`;
+    if (page === 'instellingen') actions = btn('logout', 'log-out', 'Uitloggen');
+  }
   document.title = pages[page][0] + ' · HelderDNS';
   $('#top').innerHTML =
     `<div class="headTitle ${detail() ? 'detail' : ''}">${detail() ? iconBtn('back', 'arrow-left', 'Terug naar ' + pages[page][0].toLowerCase()) : ''}<h1>${esc(heading)}</h1>${label}</div><div class="actions">${actions}</div>`;
@@ -688,16 +705,27 @@ function profileSummary(a) {
   return `<div class="panel pad line wrapItems"><div class="flex gap12">${device ? deviceIcon(f.client) : favicon(f.domain)}<div class="grow break"><h3>${esc(device ? f.client : f.domain)}</h3><small>${device ? esc(kinds[profile(f.client).kind] || 'Apparaat') + (profile(f.client).bypass ? ' · Uitgezonderd van filtering' : ' · Standaardfilter') : 'DNS-verzoeken voor deze exacte naam'}</small></div></div><div class="actions">${device ? btn('rule', 'list-plus', 'Regel voor apparaat', 'compact', `data-ip="${esc(f.client)}"`) : btn('allow', 'shield-check', 'Toestaan', 'compact', `data-key="${esc(f.domain)}"`)}${btn('full-log', 'list', 'Logboek', 'compact')}</div></div>
   <div class="three">${mini('activity', 'green', 'Verzoeken', num(s.n))}${mini('shield-ban', 'red', 'Geblokkeerd', num(s.blocked))}${mini(device ? 'globe' : 'monitor-smartphone', 'blue', device ? 'Domeinen' : 'Apparaten', num(device ? s.domains : s.clients))}</div>`;
 }
+function discoveryPanel(data) {
+  const devices = data.devices || [];
+  const rows = devices.map((x) => {
+    const signals = [x.dnsSeen ? chip('DNS via HelderDNS', 'green') : '', x.pingSeen ? chip('Ping', 'blue') : '', x.dnsPort ? chip('TCP 53 open', 'yellow') : ''].filter(Boolean).join(' ');
+    return `<tr><td>${deviceLink(x.ip)}</td><td>${signals || '–'}</td><td class="muted">${ago(x.lastSeen)}</td></tr>`;
+  }).join('');
+  return `<section class="panel tablePanel">${titleRow('Automatisch gedetecteerde IP-adressen', chip(num(devices.length) + ' adressen'))}${notice('Passief verschijnen clients zodra hun DNS-aanvraag HelderDNS bereikt. De scan op verzoek controleert ICMP-ping en TCP-poort 53 binnen HD_LAN. Apparaten die ping blokkeren kunnen ontbreken. Een open TCP-poort 53 is een aanwijzing, geen bewijs dat een apparaat DNS omzeilt.')}${rows ? table(['IP-adres', 'Waargenomen signalen', 'Laatst gezien'], rows) : empty('Nog geen ontdekte apparaten', 'Laat clients DNS via HelderDNS gebruiken of voer een actieve scan uit.', 'radar')}</section>`;
+}
+
 async function browse() {
   const devices = page === 'apparaten';
   const by = !!detail() ? (devices ? 'domain' : 'client') : devices ? 'client' : 'domain';
   const scope = devices ? { client: f.client } : { domain: f.domain };
-  const [g, a, log] = await Promise.all([
+  const [g, a, log, discovered] = await Promise.all([
     get('groups', { ...f, by }),
     detail() ? get('stats', scope) : null,
     detail() ? get('log', scope) : null,
+    devices && !detail() ? get('discovery') : null,
   ]);
   return (
+    (discovered ? discoveryPanel(discovered) : '') +
     (a ? profileSummary(a) : '') +
     groupTable(g, by) +
     (log ? eventTable(log, true) : '') +
@@ -817,22 +845,59 @@ async function safety() {
     eventTable(g, false, true)
   );
 }
-function settings() {
+async function accountPanel() {
+  if (S.demo) return '';
+  const me = S.user;
+  const twoFactor = `<section class="panel pad stack">${titleRow('Aanmeldbeveiliging', '', 'shield-check')}
+    <p>Ingelogd als <b>${esc(me.username)}</b> · ${me.role === 'admin' ? 'beheerder' : 'alleen-lezen'}.</p>
+    <div class="actions">${me.totpEnabled ? btn('totp-disable', 'shield-off', '2FA uitschakelen', 'danger') : btn('totp-enable', 'shield-check', 'Authenticator instellen', 'primary')}</div>
+    <small>${me.totpEnabled ? 'TOTP staat aan. Je hebt een authenticatorcode nodig bij iedere nieuwe login.' : 'Optioneel: gebruik een TOTP-app zoals Aegis, Google Authenticator of Microsoft Authenticator.'}</small>
+    ${btn('password', 'key-round', 'Wachtwoord wijzigen')}
+  </section>`;
+  if (me.role !== 'admin') return twoFactor;
+  const users = await get('users');
+  const rows = users
+    .map(
+      (
+        u
+      ) => `<tr><td><b>${esc(u.username)}</b>${u.username === me.username ? '<small> · jij</small>' : ''}</td>
+    <td><select aria-label="Rol voor ${esc(u.username)}" data-account-role="true" data-username="${esc(u.username)}" data-current="${esc(u.role)}" ${u.username === me.username ? 'disabled' : ''}>${opts({ admin: 'Beheerder', viewer: 'Alleen-lezen' }, u.role)}</select></td>
+    <td>${u.totpEnabled ? chip('Aan', 'green') : chip('Uit', 'gray')}</td>
+    <td>${u.username === me.username ? '' : iconBtn('delete-user', 'trash-2', 'Account verwijderen', `data-name="${esc(u.username)}"`)}</td></tr>`
+    )
+    .join('');
+  const manager = `<section class="panel pad stack">${titleRow('Gebruikersaccounts', '', 'users-round')}
+    <p class="smaller">Beheerders kunnen alle instellingen wijzigen. Alleen-lezen accounts kunnen dashboard en DNS-logboek bekijken en hun eigen wachtwoord/2FA beheren.</p>
+    <div class="tableWrap"><table><thead><tr><th>Gebruiker</th><th>Rechten</th><th>2FA</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${btn('add-user', 'user-round-plus', 'Gebruiker toevoegen', 'primary')}
+  </section>`;
+  return twoFactor + manager;
+}
+async function settings() {
   const cfg = S.config.settings;
+  const auth = await accountPanel();
+  const info = `<section class="panel pad">${titleRow('Serverinformatie', chip(S.demo ? 'Demomodus' : 'Online', S.demo ? 'blue' : 'green'), 'server')}
+    <div>${pair('HelderDNS', 'v' + esc(S.version))}${pair('IP-adres', S.ips.map((ip) => esc(ip)).join('<br>') || '–')}${pair('Upstream', esc(S.upstream))}${pair('Cache', num(S.cache) + ' / 8.192')}${pair('Gestart', stamp(S.started))}${pair('Gemiste logregels', num(S.dropped))}</div></section>`;
+  if (!S.demo && S.user.role !== 'admin')
+    return `<div class="optionsGrid"><div class="stack">${auth}</div><div class="stack">${info}${notice('Dit account heeft alleen-lezen toegang. Vraag een beheerder om wijzigingen in DNS, filters of accounts.')}</div></div>`;
   const dns = `<form id="settings" class="panel pad stack">${titleRow('DNS en filtering', '', 'globe')}
     <label class="field">Upstream DNS-server<select id="upstream" name="upstream">${opts(providers, cfg.upstream)}</select><small>DNS-over-TLS versleutelt de verbinding met de gekozen provider. Daarvoor moet TCP-poort 853 naar buiten open zijn.</small></label>
-    <label class="field" id="customField" ${cfg.upstream === 'custom' ? '' : 'hidden'}>IP-adres van de DNS-server<input name="custom" placeholder="192.168.88.2" value="${esc(cfg.custom)}" ${cfg.upstream === 'custom' ? 'required' : ''}><small>Gebruik geen adres dat weer naar HelderDNS doorstuurt.</small></label>
-    <label class="field">Antwoord bij blokkade<select name="response">${opts({ nxdomain: 'NXDOMAIN · domein bestaat niet', zero: 'Nuladres · 0.0.0.0 of ::' }, cfg.response)}</select></label>
+    <label class="field" id="customField" ${cfg.upstream === 'custom' ? '' : 'hidden'}>IP-adres van de DNS-server<input name="custom" placeholder="192.168.178.2" value="${esc(cfg.custom)}" ${cfg.upstream === 'custom' ? 'required' : ''}><small>Gebruik geen adres dat weer naar HelderDNS doorstuurt.</small></label>
+    <label class="field">Antwoord bij blokkade<select id="response" name="response">${opts({ nxdomain: 'NXDOMAIN · domein bestaat niet', zero: 'Nuladres · 0.0.0.0 of ::', portal: 'HelderDNS-blokkeerpagina · HTTP' }, cfg.response)}</select><small>De blokkeerpagina werkt voor gewone HTTP. Bij HTTPS toont de browser een verbindings- of certificaatfout; HelderDNS ontsleutelt geen HTTPS.</small></label>
+    <div id="portalFields" class="stack" ${cfg.response === 'portal' ? '' : 'hidden'}>
+      ${notice(`De pagina luistert op TCP-poort 80. Blokkeer-IP: <b>${esc(S.portalIP || 'geen IPv4-adres gevonden')}</b>. Sta TCP 80 vanaf je LAN toe. DNS kan alleen naar een lokaal IP verwijzen; HTTPS-sites kunnen hun eigen pagina niet door deze HTTP-melding vervangen.`)}
+      <label class="field">Koptekst<input name="portalTitle" maxlength="120" value="${esc(cfg.portalTitle)}" placeholder="Sorry: Je hebt geen toestemming om deze website te bezoeken."></label>
+      <label class="field">Bericht<textarea name="portalMessage" maxlength="600" rows="3" placeholder="De website is geblokkeerd.">${esc(cfg.portalMessage)}</textarea><small>Platte tekst; HTML wordt veilig als tekst weergegeven.</small></label>
+      <label class="checkboxLine"><input name="portalShowReason" type="checkbox"${checked(cfg.portalShowReason)}> Toon de blokkeerreden (regel of lijst)</label>
+    </div>
     <label class="toggleLine"><span>DNS-cache<small>Bewaar geldige antwoorden tijdelijk in het geheugen.</small></span><input name="cache" class="switch" type="checkbox"${checked(cfg.cache)}></label>
     <div class="divider"></div>${titleRow('Privacy', '', 'lock-keyhole')}
     <label class="field">DNS-logboek bewaren<select name="days">${opts({ 0: 'Uit · alle verzoeken wissen', 1: '1 dag', 3: '3 dagen', 7: '7 dagen', 14: '14 dagen', 30: '30 dagen' }, String(cfg.days))}</select><small>Maximaal circa 500.000 verzoeken. Bij een kortere termijn worden oudere vermeldingen ook nu gewist. Zonder logboek zijn er geen statistieken.</small></label>
     <button type="submit" class="btn primary">${ic('save', 16)}Instellingen opslaan</button></form>`;
-  const info = `<section class="panel pad">${titleRow('Serverinformatie', chip(S.demo ? 'Demomodus' : 'Online', S.demo ? 'blue' : 'green'), 'server')}
-    <div>${pair('HelderDNS', 'v' + esc(S.version))}${pair('IP-adres', S.ips.map((ip) => esc(ip)).join('<br>') || '–')}${pair('Upstream', esc(S.upstream))}${pair('Cache', num(S.cache) + ' / 8.192')}${pair('Gestart', stamp(S.started))}${pair('Gemiste logregels', num(S.dropped))}</div></section>`;
   const tools = `<section class="panel pad stack">${titleRow('Beheer', '', 'settings-2')}<div class="actions">${btn('cache', 'rotate-ccw', 'Cache legen')}${btn('clear', 'trash-2', 'Logboek wissen', 'danger')}</div><div class="divider"></div>
-    ${S.demo ? notice('Voorbeeldomgeving zonder DNS-dienst of echte accounts. Wijzigingen zijn tijdelijk. Gebruik geen privégegevens.') : btn('password', 'key-round', 'Wachtwoord wijzigen')}
+    ${S.demo ? notice('Voorbeeldomgeving zonder DNS-dienst of echte accounts. Wijzigingen zijn tijdelijk. Gebruik geen privégegevens.') : ''}
     <p>Op de MikroTik: geef bij <b>IP → DHCP Server → Networks</b> het vaste IP-adres van HelderDNS op als enige DNS-server voor de clients. Zie <b>installatie.md</b> voor IPv6, updates en herstel.</p></section>`;
-  return `<div class="optionsGrid">${dns}<div class="stack">${info}${tools}</div></div>`;
+  return `<div class="optionsGrid">${dns}<div class="stack">${info}${tools}${auth}</div></div>`;
 }
 async function renderPage() {
   if (['domeinen', 'logboek', 'veiligheid'].includes(page) && !reportsTab()) {
@@ -900,6 +965,36 @@ async function load(soft = false) {
     header();
     notices();
     $('#content').innerHTML = html;
+    if (!S.demo && S.user?.role === 'viewer') {
+      const allowed = new Set([
+        'nav',
+        'tab',
+        'refresh',
+        'event',
+        'device',
+        'domain',
+        'blocked-domains',
+        'querytype',
+        'full-log',
+        'status',
+        'clear-domain',
+        'reset-filters',
+        'prev',
+        'next',
+        'series',
+        'pick-report',
+        'wipe-report',
+        'about',
+        'menu',
+        'close-menu',
+      ]);
+      $$('button[data-action]', $('#content')).forEach((el) => {
+        if (!allowed.has(el.dataset.action)) el.hidden = true;
+      });
+      $$('[data-toggle]', $('#content')).forEach((el) => {
+        el.disabled = true;
+      });
+    }
     insidePlot = false;
     bindPlot();
     if (search && $('#search')) {
@@ -965,7 +1060,7 @@ const domainInput = (domain = '', readOnly = false) =>
   `<label class="field">Domeinnaam<input name="domain" placeholder="voorbeeld.nl" required spellcheck="false" maxlength="253" autocapitalize="none" value="${esc(domain)}" ${readOnly ? 'readonly' : ''}><small>Gebruik alleen de naam, zonder https:// of een pad.</small></label>`;
 function ipField(ip = '', fixed = false, required = false) {
   const known = [...new Set([...Object.keys(S.config.clients), ...clientChoices])];
-  return `<label class="field">${required ? 'IP-adres van het apparaat' : 'Apparaat (optioneel)'}<input list="knownClients" name="client" value="${esc(ip)}" spellcheck="false" ${fixed ? 'readonly' : ''} ${required ? 'required' : ''} maxlength="45" placeholder="${required ? '192.168.88.21' : 'Alle apparaten'}"><datalist id="knownClients">${known.map((x) => `<option value="${esc(x)}">${esc(profile(x).name || '')}</option>`).join('')}</datalist>${required ? '' : `<small>${fixed ? (ip ? 'Alleen voor dit IP-adres.' : 'Geldt voor alle apparaten.') : 'Kies of typ een IP-adres. Laat leeg voor het hele netwerk.'}</small>`}</label>`;
+  return `<label class="field">${required ? 'IP-adres van het apparaat' : 'Apparaat (optioneel)'}<input list="knownClients" name="client" value="${esc(ip)}" spellcheck="false" ${fixed ? 'readonly' : ''} ${required ? 'required' : ''} maxlength="45" placeholder="${required ? '192.168.178.21' : 'Alle apparaten'}"><datalist id="knownClients">${known.map((x) => `<option value="${esc(x)}">${esc(profile(x).name || '')}</option>`).join('')}</datalist>${required ? '' : `<small>${fixed ? (ip ? 'Alleen voor dit IP-adres.' : 'Geldt voor alle apparaten.') : 'Kies of typ een IP-adres. Laat leeg voor het hele netwerk.'}</small>`}</label>`;
 }
 function ruleDialog(action = 'block', domain = '', ip = '', old = null) {
   const choices = opts({ block: 'Blokkeren', allow: 'Toestaan' }, action);
@@ -984,7 +1079,7 @@ function recordDialog(record) {
   modal(
     record ? 'Lokaal record bewerken' : 'Lokaal record toevoegen',
     domainInput(record?.domain, !!record) +
-      `<label class="field">IPv4- of IPv6-adres<input name="ip" spellcheck="false" required value="${esc(record?.ip)}" placeholder="192.168.88.12" maxlength="45"></label><small>Dit vervangt het eventuele bestaande record voor dezelfde naam.</small>`,
+      `<label class="field">IPv4- of IPv6-adres<input name="ip" spellcheck="false" required value="${esc(record?.ip)}" placeholder="192.168.178.12" maxlength="45"></label><small>Dit vervangt het eventuele bestaande record voor dezelfde naam.</small>`,
     'Record opslaan',
     (x) => commit('record', x, 'Lokaal record opgeslagen.')
   );
@@ -1061,12 +1156,64 @@ function addListDialog() {
 function passwordDialog() {
   modal(
     'Wachtwoord wijzigen',
-    `<label class="field">Huidig beheerwachtwoord<input name="old" autocomplete="current-password" type="password" required maxlength="256"></label><label class="field">Nieuw wachtwoord<input name="password" autocomplete="new-password" type="password" required minlength="12" maxlength="256"><small>Minimaal 12 tekens. Kies een uniek wachtwoord.</small></label><label class="field">Herhaal het wachtwoord<input name="again" autocomplete="new-password" type="password" required maxlength="256"></label><p>Andere sessies worden uitgelogd.</p>`,
+    `<label class="field">Huidig wachtwoord<input name="old" autocomplete="current-password" type="password" required maxlength="256"></label><label class="field">Nieuw wachtwoord<input name="password" autocomplete="new-password" type="password" required minlength="12" maxlength="256"><small>Minimaal 12 tekens. Kies een uniek wachtwoord.</small></label><label class="field">Herhaal het wachtwoord<input name="again" autocomplete="new-password" type="password" required maxlength="256"></label><p>Andere sessies worden uitgelogd.</p>`,
     'Wijzigen',
     (x) => {
       if (x.password !== x.again) throw Error('De wachtwoorden komen niet overeen.');
       return commit('password', { old: x.old, password: x.password }, 'Wachtwoord gewijzigd.');
     }
+  );
+}
+function addUserDialog() {
+  modal(
+    'Gebruiker toevoegen',
+    `<label class="field">Gebruikersnaam<input name="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}" autocomplete="off" spellcheck="false"><small>3–32 letters, cijfers, punt, streepje of underscore.</small></label>
+    <label class="field">Rechten<select name="role">${opts({ admin: 'Beheerder · volledige toegang', viewer: 'Alleen-lezen · dashboard en logboek' }, 'viewer')}</select></label>
+    <small>Er wordt een sterk, eenmalig wachtwoord gemaakt. Deel dit veilig; de gebruiker kan het na aanmelding wijzigen.</small>`,
+    'Account maken',
+    async (x) => {
+      const result = await request('users', { username: x.username, role: x.role });
+      await load();
+      modal(
+        'Account aangemaakt',
+        `<p>Bewaar dit tijdelijke wachtwoord en deel het via een beveiligd kanaal. Het wordt maar één keer getoond.</p><label class="field">Gebruikersnaam<input readonly value="${esc(result.username)}"></label><label class="field">Eenmalig wachtwoord<input readonly value="${esc(result.password)}"></label><p>Laat de gebruiker na het inloggen direct een eigen wachtwoord instellen en optioneel 2FA activeren.</p>`
+      );
+    }
+  );
+}
+function totpEnableDialog() {
+  modal(
+    'Authenticator instellen',
+    `<label class="field">Huidig wachtwoord<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label><small>Na bevestiging blijft aanmelden met een authenticatorcode verplicht totdat je 2FA uitschakelt.</small>`,
+    'Sleutel tonen',
+    async (x) => {
+      const setup = await request('totp/setup', { password: x.password });
+      modal(
+        'Authenticator bevestigen',
+        `<p>Voeg HelderDNS handmatig toe in je TOTP-app met deze geheime sleutel. Bewaar hem niet in een gedeelde notitie.</p><label class="field">Geheime sleutel<input readonly value="${esc(setup.secret)}"></label><p>Type daarna de actuele 6-cijferige code uit je authenticator om 2FA te activeren.</p><label class="field">Authenticatorcode<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required></label><small>Compatibel met TOTP, SHA-1, 6 cijfers en een tijdstap van 30 seconden. Controleer eerst dat je hersteltoegang tot de app hebt.</small>`,
+        '2FA activeren',
+        async (v) => {
+          await request('totp/enable', { code: v.code });
+          dialog.close();
+          toast('Tweestapsverificatie is ingeschakeld.');
+          await load();
+        }
+      );
+    }
+  );
+}
+function totpDisableDialog() {
+  modal(
+    '2FA uitschakelen',
+    `<p>Bevestig met je wachtwoord en de huidige authenticatorcode.</p><label class="field">Huidig wachtwoord<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label><label class="field">Authenticatorcode<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required></label>`,
+    '2FA uitschakelen',
+    async (x) => {
+      await request('totp/disable', x);
+      dialog.close();
+      toast('Tweestapsverificatie uitgeschakeld.');
+      await load();
+    },
+    'red'
   );
 }
 async function readReport(file) {
@@ -1103,6 +1250,7 @@ function settingsSubmit(form) {
   const x = Object.fromEntries(new FormData(form));
   x.days = Number(x.days);
   x.cache = !!x.cache;
+  x.portalShowReason = !!x.portalShowReason;
   const save = () => commit('settings', x, 'Instellingen opgeslagen.');
   if (x.days < S.config.settings.days) {
     confirmAction(
@@ -1175,6 +1323,14 @@ document.addEventListener('click', async (e) => {
         break;
       case 'refresh':
         await load();
+        break;
+      case 'scan-network':
+        confirmAction('Netwerk scannen?', 'HelderDNS controleert op verzoek maximaal 2048 privéadressen binnen HD_LAN met ICMP-ping en TCP-poort 53. Dit is geen volledige apparaatscan of DNS-lektest. Apparaten die ping blokkeren én geen TCP 53 aanbieden kunnen ontbreken.', 'Scan starten', async () => {
+          const result = await request('discovery/scan', {});
+          dialog.close();
+          toast(`${num(result.responded)} IP-adressen met een waargenomen signaal.`);
+          await load();
+        }, 'primary');
         break;
       case 'device':
         nav('apparaten', { client: key });
@@ -1296,6 +1452,28 @@ document.addEventListener('click', async (e) => {
       case 'password':
         passwordDialog();
         break;
+      case 'add-user':
+        addUserDialog();
+        break;
+      case 'delete-user':
+        confirmAction(
+          'Account verwijderen?',
+          `Wil je account <b>${esc(name)}</b> verwijderen? Alle actieve sessies van deze gebruiker worden ingetrokken.`,
+          'Account verwijderen',
+          async () => {
+            await request('users/delete', { username: name });
+            dialog.close();
+            toast('Account verwijderd.');
+            await load();
+          }
+        );
+        break;
+      case 'totp-enable':
+        totpEnableDialog();
+        break;
+      case 'totp-disable':
+        totpDisableDialog();
+        break;
       case 'logout':
         await request('logout', {});
         showLogin();
@@ -1331,6 +1509,17 @@ document.addEventListener('change', async (e) => {
     if (el.id === 'upstream') {
       $('#customField').hidden = el.value !== 'custom';
       $('input[name=custom]').required = el.value === 'custom';
+    }
+    if (el.id === 'response') $('#portalFields').hidden = el.value !== 'portal';
+    if (el.hasAttribute('data-account-role')) {
+      el.disabled = true;
+      try {
+        await request('users/role', { username: el.dataset.username, role: el.value });
+        await load();
+      } catch (err) {
+        el.value = el.dataset.current;
+        throw err;
+      }
     }
     if (el.dataset.toggle) {
       el.disabled = true;

@@ -103,7 +103,7 @@ func TestFeedParsingAndFailure(t *testing.T) {
 func TestNetworks(t *testing.T) {
 	allowed, err := newACL(privateLAN)
 	must(t, err)
-	for _, ip := range []string{"10.0.0.1", "127.0.0.1", "172.31.255.254", "::1", "192.168.1.1", "fd12::1"} {
+	for _, ip := range []string{"192.168.178.1", "127.0.0.1", "::1"} {
 		addr := netip.MustParseAddr(ip)
 		if !allowed.allows(addr) || publicIP(addr) {
 			t.Error(ip)
@@ -225,6 +225,10 @@ func TestEndToEndDNS(t *testing.T) {
 	providers["quad9"] = provider{"local-test", "", []string{up}}
 	defer func() { providers["quad9"] = original }()
 	s := testStore(t)
+	if s.cur.Load().Settings.Response != "portal" {
+		t.Fatal("new installations should default to the HTTP block page")
+	}
+	must(t, s.update(false, func(c *Config) error { c.Settings.Response = "nxdomain"; return nil }))
 	h, err := openHistory(s.dir, 7)
 	must(t, err)
 	t.Cleanup(h.close)
@@ -273,6 +277,16 @@ func TestEndToEndDNS(t *testing.T) {
 	m = query("tcp", "ads.hidden.test.", dns.TypeAAAA, 0)
 	if len(m.Answer) != 1 || !m.Answer[0].(*dns.AAAA).AAAA.IsUnspecified() {
 		t.Fatal("expected ::")
+	}
+	resolver.portalIP = net.ParseIP("192.0.2.44")
+	must(t, s.update(false, func(c *Config) error { c.Settings.Response = "portal"; return nil }))
+	m = query("udp", "ads.hidden.test.", dns.TypeA, 0)
+	if len(m.Answer) != 1 || m.Answer[0].(*dns.A).A.String() != "192.0.2.44" {
+		t.Fatalf("portal sinkhole answer: %v", m.Answer)
+	}
+	m = query("tcp", "ads.hidden.test.", dns.TypeAAAA, 0)
+	if len(m.Answer) != 0 {
+		t.Fatalf("portal mode must return NODATA for AAAA: %v", m.Answer)
 	}
 	must(t, h.cleanup(false))
 	stats, err := h.stats(context.Background(), parseFilter(nil))

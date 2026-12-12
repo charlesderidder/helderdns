@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	version  = "1.0.0"
+	version  = "1.3.0"
 	maxFeeds = 12
 	maxNames = 1200000
 )
@@ -36,11 +36,14 @@ type Config struct {
 	Lists       []Feed            `json:"lists"`
 }
 type Settings struct {
-	Upstream string `json:"upstream"`
-	Custom   string `json:"custom"`
-	Days     int    `json:"days"`
-	Cache    bool   `json:"cache"`
-	Response string `json:"response"`
+	Upstream         string `json:"upstream"`
+	Custom           string `json:"custom"`
+	Days             int    `json:"days"`
+	Cache            bool   `json:"cache"`
+	Response         string `json:"response"`
+	PortalTitle      string `json:"portalTitle"`
+	PortalMessage    string `json:"portalMessage"`
+	PortalShowReason bool   `json:"portalShowReason"`
 }
 type Rule struct {
 	ID     string `json:"id"`
@@ -72,7 +75,7 @@ type Feed struct {
 
 func defaults() Config {
 	return Config{
-		Settings: Settings{Upstream: "quad9", Days: 7, Cache: true, Response: "nxdomain"},
+		Settings: Settings{Upstream: "quad9", Days: 7, Cache: true, Response: "portal", PortalTitle: "Sorry: Je hebt geen toestemming om deze website te bezoeken.", PortalMessage: "De website is geblokkeerd.", PortalShowReason: true},
 		Rules:    []Rule{{ID: rand.Text(), Domain: "blokkeer.helderdns.test", Action: "block", Sub: true}},
 		Records:  []Record{{ID: rand.Text(), Domain: "controle.helderdns.test", IP: "192.0.2.53"}},
 		Clients:  make(map[string]Client),
@@ -145,6 +148,9 @@ func validName(x string) bool {
 func cleanText(x string, n int) bool {
 	return len(x) > 0 && len(x) <= n && strings.IndexFunc(x, unicode.IsControl) == -1
 }
+func cleanMultiline(x string, n int) bool {
+	return len(x) > 0 && len(x) <= n && strings.IndexFunc(x, func(r rune) bool { return unicode.IsControl(r) && r != '\n' }) == -1
+}
 func cleanIP(x string) (string, error) {
 	ip, err := netip.ParseAddr(strings.TrimSpace(x))
 	if err != nil || ip.Zone() != "" || ip.IsMulticast() || ip.IsUnspecified() {
@@ -156,8 +162,26 @@ func (s *Settings) validate() error {
 	if !slices.Contains([]int{0, 1, 3, 7, 14, 30}, s.Days) {
 		return errors.New("ongeldige bewaartermijn")
 	}
-	if !slices.Contains([]string{"nxdomain", "zero"}, s.Response) {
+	if !slices.Contains([]string{"nxdomain", "zero", "portal"}, s.Response) {
 		return errors.New("ongeldig blokkeerantwoord")
+	}
+	s.PortalTitle = strings.TrimSpace(s.PortalTitle)
+	if s.PortalTitle == "" && s.PortalMessage == "" && !s.PortalShowReason {
+		// Older config files predate the portal fields; preserve the useful default.
+		s.PortalShowReason = true
+	}
+	if s.PortalTitle == "" {
+		s.PortalTitle = defaults().Settings.PortalTitle
+	}
+	if !cleanText(s.PortalTitle, 120) {
+		return errors.New("titel van de blokkeerpagina is ongeldig of langer dan 120 bytes")
+	}
+	s.PortalMessage = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s.PortalMessage, "\r\n", "\n"), "\r", "\n"))
+	if s.PortalMessage == "" {
+		s.PortalMessage = defaults().Settings.PortalMessage
+	}
+	if !cleanMultiline(s.PortalMessage, 600) {
+		return errors.New("bericht van de blokkeerpagina is ongeldig of langer dan 600 bytes")
 	}
 	if s.Upstream == "custom" {
 		ip, err := cleanIP(s.Custom)

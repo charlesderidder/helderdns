@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Interactive HelderDNS maintenance menu from a Proxmox VE node shell.
+set -Eeuo pipefail
+export LC_ALL=C
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+say() { printf '\n  [HelderDNS] %s\n' "$*"; }
+fail() { printf '\n  Fout: %s\n' "$*" >&2; exit 1; }
+press_enter() { printf '\nDruk op Enter om terug te gaan...'; read -r _ || true; }
+main() {
+    [[ $EUID == 0 && -d /etc/pve ]] || fail 'Start dit menu als root op een Proxmox VE-node.'
+    command -v pct >/dev/null || fail 'pct ontbreekt; dit is geen Proxmox-node.'
+    local ids id choice username
+    ids=$(pct list | awk 'NR>1 && $NF=="helderdns" {print $1}')
+    [[ -n $ids ]] || fail 'Geen LXC met de naam helderdns gevonden.'
+    [[ $(wc -l <<<"$ids") == 1 ]] || fail 'Meerdere HelderDNS-containers gevonden; gebruik pct enter <CTID> en start update daar.'
+    id=$ids
+    while :; do
+        printf '\nHelderDNS beheer · CT %s · %s\n' "$id" "$(pct status "$id" 2>/dev/null | awk '{print $2}')"
+        printf '%s\n' \
+            '  1) HelderDNS bijwerken' \
+            '  2) Accountnamen en 2FA-status tonen' \
+            '  3) Account herstellen (wachtwoord + 2FA reset)' \
+            '  4) Dienst herstarten' \
+            '  5) Dienststatus bekijken' \
+            '  6) Zelftest uitvoeren' \
+            '  7) Recente servicelog bekijken' \
+            '  8) Container-IP en versie tonen' \
+            '  9) Container starten' \
+            '  0) Afsluiten'
+        read -r -p 'Kies een optie: ' choice || exit 0
+        case $choice in
+            1)
+                if pct exec "$id" -- test -x /usr/local/bin/helderdns-update; then
+                    pct exec "$id" -- /usr/local/bin/helderdns-update
+                else
+                    say 'Updater ontbreekt; voer de eenmalige bootstrap-update uit in de LXC.'
+                    pct exec "$id" -- bash -lc 'curl -fsSL https://raw.githubusercontent.com/charlesderidder/helderdns/main/install.sh | bash'
+                fi
+                press_enter ;;
+            2) pct exec "$id" -- /usr/local/bin/helderdns users; press_enter ;;
+            3)
+                read -r -p 'Gebruikersnaam [beheerder]: ' username
+                username=${username:-beheerder}
+                pct exec "$id" -- /usr/local/bin/helderdns reset-login "$username"
+                press_enter ;;
+            4) pct exec "$id" -- systemctl restart helderdns.service && say 'Dienst herstart.'; press_enter ;;
+            5) pct exec "$id" -- systemctl status helderdns.service --no-pager || true; press_enter ;;
+            6) pct exec "$id" -- /usr/local/bin/helderdns check || true; press_enter ;;
+            7) pct exec "$id" -- journalctl -u helderdns.service -n 50 --no-pager || true; press_enter ;;
+            8)
+                printf 'Versie: '
+                pct exec "$id" -- /usr/local/bin/helderdns version
+                printf 'IP-adres(sen): '
+                pct exec "$id" -- hostname -I
+                press_enter ;;
+            9) pct start "$id" && say 'Container gestart.'; press_enter ;;
+            0|q|Q) exit 0 ;;
+            *) say 'Kies 0 tot en met 9.'; press_enter ;;
+        esac
+    done
+}
+main "$@"

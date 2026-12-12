@@ -192,18 +192,20 @@ func (c *dnsCache) put(k string, m *dns.Msg, generation uint64) {
 }
 
 type resolver struct {
-	cfg      *store
-	hist     *history
-	acl      acl
-	limiter  *limiter
-	cache    dnsCache
-	inflight singleflight.Group
-	slots    chan struct{}
-	tlsCache tls.ClientSessionCache
+	cfg       *store
+	hist      *history
+	acl       acl
+	limiter   *limiter
+	cache     dnsCache
+	inflight  singleflight.Group
+	slots     chan struct{}
+	tlsCache  tls.ClientSessionCache
+	portalIP  net.IP
+	discovery *discoveryStore
 }
 
 func newResolver(s *store, h *history, allow acl) *resolver {
-	r := &resolver{cfg: s, hist: h, acl: allow, limiter: newLimiter(400, 150), slots: make(chan struct{}, 256), tlsCache: tls.NewLRUClientSessionCache(16)}
+	r := &resolver{cfg: s, hist: h, acl: allow, limiter: newLimiter(400, 150), slots: make(chan struct{}, 256), tlsCache: tls.NewLRUClientSessionCache(16), portalIP: portalIPv4(), discovery: newDiscoveryStore(allow)}
 	r.cache.clear()
 	return r
 }
@@ -287,7 +289,15 @@ func ipAnswer(q *dns.Msg, ip net.IP, ttl uint32) *dns.Msg {
 	}
 	return m
 }
-func blocked(q *dns.Msg, mode string) *dns.Msg {
+func blocked(q *dns.Msg, mode string, portalIP net.IP) *dns.Msg {
+	if mode == "portal" {
+		if q.Question[0].Qtype == dns.TypeA && portalIP != nil {
+			return ipAnswer(q, portalIP, 5)
+		}
+		// NODATA for AAAA and other record types encourages browsers to fall back
+		// to A, without falsely claiming that the blocked name does not exist.
+		return new(dns.Msg).SetReply(q)
+	}
 	if mode == "zero" {
 		if q.Question[0].Qtype == dns.TypeAAAA {
 			return ipAnswer(q, net.IPv6zero, 30)
@@ -356,7 +366,7 @@ func (r *resolver) answer(q *dns.Msg, client string) (*dns.Msg, *event) {
 		}
 	}
 	if dec.Action == "block" {
-		m = blocked(q, p.Settings.Response)
+		m = blocked(q, p.Settings.Response, r.portalIP)
 		ev.Status = "blocked"
 		ev.Reason = dec.Reason
 		ev.Risk = dec.Security
@@ -385,6 +395,7 @@ func (r *resolver) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
 	if !r.acl.allows(ip) || !r.limiter.take(ip) {
 		return
 	}
+	r.discovery.mark(ip, true, false, false)
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()

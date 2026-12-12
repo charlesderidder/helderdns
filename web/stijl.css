@@ -1532,12 +1532,29 @@ input:not([type='checkbox']):not([type='radio']):focus {
   min-width: 0;
 }
 .field input:not([type='checkbox']),
-.field select {
-  height: 42px;
+.field select,
+.field textarea {
   width: 100%;
   font-size: 13.5px;
   color: var(--ink);
   font-weight: 425;
+}
+.field input:not([type='checkbox']),
+.field select {
+  height: 42px;
+}
+.field textarea {
+  min-height: 92px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  resize: vertical;
+  outline: none;
+  line-height: 1.55;
+}
+.field textarea:focus {
+  border-color: #63cbb1;
+  box-shadow: 0 0 0 3px #d8f6ec;
 }
 .field small {
   font-weight: 400;

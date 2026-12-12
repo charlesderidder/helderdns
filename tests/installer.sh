@@ -2,6 +2,7 @@
 # Offline contract tests. No Proxmox, root, apt or network access required.
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
+ROOT=$PWD
 # shellcheck source=install.sh
 source ./install.sh
 TEMP=$(mktemp -d)
@@ -9,7 +10,7 @@ trap 'rm -rf -- "$TEMP"' EXIT
 get_source --local
 mkdir "$TEMP/extract"
 tar -xzf "$TEMP/project.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$TEMP/extract"
-for path in go.mod go.sum main.go scripts/install-lxc.sh scripts/helderdns.service extensie/manifest.json web/inter.woff2; do
+for path in go.mod go.sum main.go scripts/install-lxc.sh scripts/helderdns-update scripts/helderdns-menu-lxc scripts/helderdns-menu-proxmox scripts/helderdns.service extensie/manifest.json web/inter.woff2; do
     cmp "$path" "$TEMP/extract/$path"
 done
 # All host utilities are replaced by shell functions; verify their arguments.
@@ -56,22 +57,36 @@ pct(){
             case $1 in
                 sh) return 0 ;;
                 mktemp) echo /var/tmp/helderdns.mock1234 ;;
-                env) [[ $4 == bash && $5 == -ec && $8 == /var/tmp/helderdns.mock1234 ]]; bash -n -c "$6" ;;
+                env) [[ $5 == bash && $6 == -ec && $9 == /var/tmp/helderdns.mock1234 ]]; bash -n -c "$7" ;;
                 *) return 1 ;;
             esac ;;
         *) return 1 ;;
     esac
 }
+install_proxmox_menu(){ :; } # Keep the offline harness from writing to the host PATH.
 unset HD_CTID HD_IP HD_STORAGE HD_TEMPLATES HD_BRIDGE HD_GW HD_VLAN HD_BOOT_DNS
 make_lxc >/dev/null
 grep -Fq 'create 137 local:vztmpl/debian-13-standard_13.10-1_amd64.tar.zst' "$TEMP/create"
+grep -Fq 'install_proxmox_menu' "$ROOT/install.sh"
+grep -Fq -- '--install-menu' "$ROOT/install.sh"
+menu_entry=$(awk '/^[^/]+\/scripts\/helderdns-menu-proxmox$/ {print; exit}' "$TEMP/files")
+tar -xOf "$TEMP/project.tar.gz" "$menu_entry" > "$TEMP/menu-proxmox"
+cmp "$ROOT/scripts/helderdns-menu-proxmox" "$TEMP/menu-proxmox"
+grep -Fq "install -o root -g root -m 0755 \"\$DIR/scripts/helderdns-update\" /usr/local/bin/helderdns-update" "$ROOT/scripts/install-lxc.sh"
+grep -Fq 'old-auth' "$ROOT/scripts/install-lxc.sh"
+grep -Fq 'reset-login' "$ROOT/installatie.md"
+grep -Fq 'helderdns-update' "$ROOT/README.md"
+grep -Fq "codeload.github.com/\$REPO/tar.gz/\$REF" "$ROOT/scripts/helderdns-update"
+grep -Fq 'reset-login' "$ROOT/scripts/helderdns-menu-lxc"
+grep -Fq "pct exec \"\$id\" -- /usr/local/bin/helderdns reset-login" "$ROOT/scripts/helderdns-menu-proxmox"
+if grep -Eq 'pct (destroy|create)' "$ROOT/scripts/helderdns-update" "$ROOT/scripts/helderdns-menu-proxmox"; then echo 'maintenance menu must never recreate or destroy the LXC' >&2; exit 1; fi
 grep -Fq -- '--unprivileged 1 --features nesting=1,keyctl=1 --rootfs local-lvm:6' "$TEMP/create"
 grep -Fq 'bridge=vmbr0,type=veth,ip=dhcp' "$TEMP/create"
-HD_CTID=401 HD_IP=192.168.88.10/24 HD_GW=192.168.88.1 HD_VLAN=30 HD_BRIDGE=vmbr1 HD_STORAGE=data make_lxc >/dev/null
+HD_CTID=401 HD_IP=192.168.178.10/24 HD_GW=192.168.178.1 HD_VLAN=30 HD_BRIDGE=vmbr1 HD_STORAGE=data make_lxc >/dev/null
 grep -Fq 'create 401 ' "$TEMP/create"
 grep -Fq -- '--rootfs data:6' "$TEMP/create"
-grep -Fq 'bridge=vmbr1,type=veth,ip=192.168.88.10/24,gw=192.168.88.1,tag=30' "$TEMP/create"
+grep -Fq 'bridge=vmbr1,type=veth,ip=192.168.178.10/24,gw=192.168.178.1,tag=30' "$TEMP/create"
 if valid_ipv4 192.168.0.256; then exit 1; fi
-if (HD_IP=192.168.88.1/24 HD_GW=192.168.88.1 make_lxc) >/dev/null 2>&1; then exit 1; fi
+if (HD_IP=192.168.178.1/24 HD_GW=192.168.178.1 make_lxc) >/dev/null 2>&1; then exit 1; fi
 if (HD_CTID=999 make_lxc) >/dev/null 2>&1; then exit 1; fi
 echo 'OK: source archive, mocked pct, template/storage selection, DHCP, static IP, VLAN, invalid input.'

@@ -22,7 +22,19 @@
         <h1>Welkom terug</h1>
         <p>Log in om je DNS-server te beheren.</p>
         <label class="field"
-          >Beheerwachtwoord
+          >Gebruikersnaam<input
+            type="text"
+            name="username"
+            id="loginUsername"
+            required
+            minlength="3"
+            maxlength="32"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+        /></label>
+        <label class="field"
+          >Wachtwoord
           <span class="password"
             ><input
               type="password"
@@ -38,9 +50,23 @@
             ></button
           ></span>
         </label>
+        <label class="field"
+          >Authenticatorcode <small>Alleen invullen als 2FA aanstaat.</small
+          ><input
+            type="text"
+            name="code"
+            id="loginCode"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            pattern="[0-9]{6}"
+            maxlength="6"
+        /></label>
         <div id="loginError" role="alert" class="form-error"></div>
         <button class="btn primary" type="submit">Inloggen</button>
-        <small>Je eerste wachtwoord staat in het installatiescherm van de container.</small>
+        <small
+          >Je eerste gebruikersnaam is <b>beheerder</b>; het eenmalige wachtwoord staat in het
+          installatiescherm van de container.</small
+        >
       </form>
     </div>
     <div id="app" hidden>

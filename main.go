@@ -11,8 +11,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,13 +24,42 @@ import (
 	"golang.org/x/net/netutil"
 )
 
-const privateLAN = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10"
+const privateLAN = "192.168.178.0/24"
 
 func env(key, fallback string) string {
 	if x := os.Getenv(key); x != "" {
 		return x
 	}
 	return fallback
+}
+func requireRootLXC() error {
+	if os.Geteuid() != 0 {
+		return errors.New("voer deze beheeropdracht als root uit in de LXC")
+	}
+	virt, err := exec.Command("systemd-detect-virt", "--container").Output()
+	if err != nil || strings.TrimSpace(string(virt)) != "lxc" {
+		return errors.New("voer dit in de HelderDNS-LXC uit; vanaf Proxmox gebruik: pct exec <CTID> -- /usr/local/bin/helderdns")
+	}
+	return nil
+}
+func restoreAuthOwner(dir string) error {
+	serviceUser, err := user.Lookup("helderdns")
+	if err != nil {
+		return fmt.Errorf("servicegebruiker helderdns ontbreekt: %w", err)
+	}
+	uid, err := strconv.Atoi(serviceUser.Uid)
+	if err != nil {
+		return errors.New("ongeldige servicegebruikers-ID")
+	}
+	gid, err := strconv.Atoi(serviceUser.Gid)
+	if err != nil {
+		return errors.New("ongeldige servicegroep-ID")
+	}
+	path := filepath.Join(dir, "beheer.json")
+	if err = os.Chown(path, uid, gid); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0600)
 }
 func main() {
 	syscall.Umask(0077)
@@ -47,8 +80,71 @@ func run() error {
 		fmt.Println(version)
 		return nil
 	}
-	if cmd == "reset-password" {
-		return generatePassword(dir, true)
+	if cmd == "users" {
+		if err := requireRootLXC(); err != nil {
+			return err
+		}
+		a, err := loadAuth(dir)
+		if err != nil {
+			return err
+		}
+		if err = restoreAuthOwner(dir); err != nil {
+			return fmt.Errorf("kon accountbestand niet aan de service teruggeven: %w", err)
+		}
+		fmt.Printf("\n%-24s %-12s %s\n", "GEBRUIKERSNAAM", "ROL", "2FA")
+		for _, account := range a.allAccounts() {
+			mfa := "uit"
+			if account.TOTPEnabled {
+				mfa = "aan"
+			}
+			fmt.Printf("%-24s %-12s %s\n", account.Username, account.Role, mfa)
+		}
+		return nil
+	}
+	if cmd == "reset-password" || cmd == "reset-login" {
+		username := "beheerder"
+		if cmd == "reset-login" {
+			if len(os.Args) != 3 {
+				return errors.New("gebruik: helderdns reset-login <gebruikersnaam>")
+			}
+			username = os.Args[2]
+		}
+		if err := requireRootLXC(); err != nil {
+			return errors.New("voer dit in de HelderDNS-LXC uit; vanaf Proxmox gebruik: pct exec <CTID> -- /usr/local/bin/helderdns reset-login <gebruikersnaam>")
+		}
+		serviceRunning := exec.Command("systemctl", "is-active", "--quiet", "helderdns.service").Run() == nil
+		if serviceRunning {
+			if err := exec.Command("systemctl", "stop", "helderdns.service").Run(); err != nil {
+				return fmt.Errorf("kon de dienst niet veilig stoppen voor accountreset: %w", err)
+			}
+		}
+		restarted := false
+		defer func() {
+			if serviceRunning && !restarted {
+				if err := exec.Command("systemctl", "start", "helderdns.service").Run(); err != nil {
+					log.Printf("kon HelderDNS na accountreset niet starten: %v", err)
+				}
+			}
+		}()
+		a, err := loadAuth(dir)
+		if err != nil {
+			return err
+		}
+		password, err := a.resetLogin(username)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("\n  Gebruikersnaam: %s\n  Nieuw eenmalig wachtwoord: %s\n  2FA is uitgeschakeld; stel deze opnieuw in na het aanmelden.\n  Bewaar het wachtwoord veilig.\n\n", username, password)
+		if err = restoreAuthOwner(dir); err != nil {
+			return fmt.Errorf("wachtwoord staat hierboven, maar accountbestand kon niet aan de service worden teruggegeven: %w", err)
+		}
+		if serviceRunning {
+			if err := exec.Command("systemctl", "start", "helderdns.service").Run(); err != nil {
+				return fmt.Errorf("logingegevens zijn hersteld (nieuw wachtwoord staat hierboven), maar de dienst kon niet starten: %w", err)
+			}
+			restarted = true
+		}
+		return nil
 	}
 	if cmd == "check" {
 		return selfTest(dir)
@@ -61,7 +157,7 @@ func run() error {
 		}
 		defer os.RemoveAll(dir)
 	} else if cmd != "init" && cmd != "serve" {
-		return errors.New("gebruik: helderdns init | serve | check | reset-password | version | demo")
+		return errors.New("gebruik: helderdns init | serve | check | users | reset-login <gebruikersnaam> | reset-password | version | demo")
 	}
 	cfg, err := openStore(dir)
 	if err != nil {
@@ -95,6 +191,9 @@ func run() error {
 	}
 	defer a.hist.close()
 	a.dns = newResolver(cfg, a.hist, allow)
+	if !demo && cfg.cur.Load().Settings.Response == "portal" && a.dns.portalIP == nil {
+		return errors.New("blokkeerpagina vereist een bruikbaar IPv4-adres; stel HD_BLOCK_IP in /etc/default/helderdns in")
+	}
 	if demo {
 		if err = a.seedDemo(); err != nil {
 			return err
@@ -117,10 +216,19 @@ func (a *app) serve(parent context.Context) error {
 	}
 	defer ln.Close()
 	web := &http.Server{Handler: a, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 16384, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
-	failures := make(chan error, 3)
+	failures := make(chan error, 4)
 	servers := []*dns.Server{}
 	workerDone := make(chan struct{})
+	var blockWeb *http.Server
+	var blockLn net.Listener
 	if !a.demo {
+		blockLn, err = net.Listen("tcp", env("HD_BLOCK_WEB", ":80"))
+		if err != nil {
+			return fmt.Errorf("HTTP-blokkeerpagina op poort 80: %w", err)
+		}
+		defer blockLn.Close()
+		blockWeb = &http.Server{Handler: http.HandlerFunc(a.blockPage), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
+		go func() { failures <- blockWeb.Serve(blockLn) }()
 		dnsAddr := env("HD_DNS", ":53")
 		udp, err := net.ListenPacket("udp", dnsAddr)
 		if err != nil {
@@ -142,7 +250,7 @@ func (a *app) serve(parent context.Context) error {
 		crt, key := certFiles(a.cfg.dir)
 		go func() { failures <- web.ServeTLS(ln, crt, key) }()
 		go func() { defer close(workerDone); a.feedLoop(ctx) }()
-		log.Printf("HelderDNS %s · DNS %s (UDP/TCP), HTTPS %s", version, dnsAddr, addr)
+		log.Printf("HelderDNS %s · DNS %s (UDP/TCP), HTTP-blokkade :80, HTTPS %s", version, dnsAddr, addr)
 	} else {
 		go func() { failures <- web.Serve(ln) }()
 		go func() { defer close(workerDone); a.demoLoop(ctx) }()
@@ -159,6 +267,9 @@ func (a *app) serve(parent context.Context) error {
 		_ = s.ShutdownContext(shut)
 	}
 	_ = web.Shutdown(shut)
+	if blockWeb != nil {
+		_ = blockWeb.Shutdown(shut)
+	}
 	<-workerDone
 	return err
 }
@@ -204,6 +315,23 @@ func selfTest(dir string) error {
 	if r.StatusCode != 401 {
 		return errors.New("onverwachte loginstatus")
 	}
-	fmt.Println("OK · DNS via UDP en TCP, HTTPS en aanmeldbeveiliging")
+	_, bp, err := net.SplitHostPort(env("HD_BLOCK_WEB", ":80"))
+	if err != nil {
+		return err
+	}
+	portalReq, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+bp+"/", nil)
+	if err != nil {
+		return err
+	}
+	portalReq.Host = "blokkeer.helderdns.test"
+	portalResp, err := http.DefaultClient.Do(portalReq)
+	if err != nil {
+		return err
+	}
+	defer portalResp.Body.Close()
+	if portalResp.StatusCode != http.StatusNotFound && portalResp.StatusCode != http.StatusUnavailableForLegalReasons {
+		return errors.New("onverwachte status HTTP-blokkeerpagina")
+	}
+	fmt.Println("OK · DNS via UDP en TCP, HTTPS, HTTP-blokkeerpoort en aanmeldbeveiliging")
 	return nil
 }

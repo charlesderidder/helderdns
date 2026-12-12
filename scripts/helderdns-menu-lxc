@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Interactive maintenance menu for HelderDNS inside its existing LXC.
+set -Eeuo pipefail
+export LC_ALL=C
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+say() { printf '\n  [HelderDNS] %s\n' "$*"; }
+fail() { printf '\n  Fout: %s\n' "$*" >&2; exit 1; }
+press_enter() { printf '\nDruk op Enter om terug te gaan...'; read -r _ || true; }
+main() {
+    [[ $EUID == 0 ]] || fail 'Start het menu als root in de HelderDNS-LXC.'
+    [[ $(systemd-detect-virt --container 2>/dev/null || true) == lxc ]] || fail 'Dit menu hoort in de HelderDNS-LXC.'
+    [[ -x /usr/local/bin/helderdns ]] || fail 'De HelderDNS-service ontbreekt.'
+    while :; do
+        printf '\nHelderDNS beheer · %s · %s\n' "$(/usr/local/bin/helderdns version)" "$(hostname -I | awk '{print $1}')"
+        printf '%s\n' \
+            '  1) HelderDNS bijwerken' \
+            '  2) Accountnamen en 2FA-status tonen' \
+            '  3) Account herstellen (wachtwoord + 2FA reset)' \
+            '  4) Dienst herstarten' \
+            '  5) Dienststatus bekijken' \
+            '  6) Zelftest uitvoeren' \
+            '  7) Recente servicelog bekijken' \
+            '  0) Afsluiten'
+        read -r -p 'Kies een optie: ' choice || exit 0
+        case $choice in
+            1)
+                if [[ -x /usr/local/bin/helderdns-update ]]; then
+                    /usr/local/bin/helderdns-update
+                else
+                    say 'Deze oudere installatie heeft de updater nog niet. Gebruik eenmalig de bootstrap-opdracht uit installatie.md.'
+                fi
+                press_enter ;;
+            2) /usr/local/bin/helderdns users; press_enter ;;
+            3)
+                read -r -p 'Gebruikersnaam [beheerder]: ' username
+                username=${username:-beheerder}
+                /usr/local/bin/helderdns reset-login "$username"
+                press_enter ;;
+            4) systemctl restart helderdns.service && say 'Dienst herstart.'; press_enter ;;
+            5) systemctl status helderdns.service --no-pager || true; press_enter ;;
+            6) /usr/local/bin/helderdns check || true; press_enter ;;
+            7) journalctl -u helderdns.service -n 50 --no-pager || true; press_enter ;;
+            0|q|Q) exit 0 ;;
+            *) say 'Kies 0 tot en met 7.'; press_enter ;;
+        esac
+    done
+}
+main "$@"

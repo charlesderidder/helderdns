@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Download and apply the latest HelderDNS release in-place inside its existing LXC.
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+REPO=charlesderidder/helderdns
+REF=${HD_REF:-main}
+TEMP=''
+say() { printf '\n  [HelderDNS] %s\n' "$*"; }
+die() { printf '\n  Fout: %s\n' "$*" >&2; exit 1; }
+cleanup() {
+    local rc=$?
+    if [[ -n $TEMP && $TEMP == /var/tmp/helderdns-update.* ]]; then rm -rf -- "$TEMP"; fi
+    exit "$rc"
+}
+main() {
+    [[ $EUID == 0 && $(systemd-detect-virt --container 2>/dev/null || true) == lxc ]] || die 'Voer helderdns-update als root uit binnen de bestaande HelderDNS-LXC.'
+    [[ -f /var/lib/helderdns/config.json && -s /usr/local/bin/helderdns ]] || die 'Dit lijkt geen bestaande HelderDNS-installatie. Er is niets gewijzigd.'
+    [[ $REF =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ ]] || die 'Ongeldige HD_REF. Gebruik een tag, eenvoudige branchnaam of commit-hash.'
+    command -v curl >/dev/null || die 'curl ontbreekt.'
+    TEMP=$(mktemp -d /var/tmp/helderdns-update.XXXXXXXX)
+    trap cleanup EXIT
+    say "Download HelderDNS ($REF); bestaande configuratie en gegevens blijven staan."
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 15 --max-time 180 \
+        "https://codeload.github.com/$REPO/tar.gz/$REF" -o "$TEMP/source.tar.gz" || die 'Download mislukt. Controleer de GitHub-repository en netwerkverbinding.'
+    tar -tzf "$TEMP/source.tar.gz" > "$TEMP/files" || die 'Het gedownloade bronarchief is ongeldig.'
+    grep -Eq '^[^/]+/scripts/install-lxc\.sh$' "$TEMP/files" || die 'Het bronarchief bevat geen HelderDNS-installer.'
+    mkdir "$TEMP/source"
+    tar -xzf "$TEMP/source.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$TEMP/source"
+    say 'Werk HelderDNS bij in deze LXC. De container wordt niet opnieuw aangemaakt.'
+    bash "$TEMP/source/scripts/install-lxc.sh"
+}
+main "$@"

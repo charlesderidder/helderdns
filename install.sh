@@ -2,6 +2,7 @@
 # HelderDNS — start als root op Proxmox VE óf in een Debian 13 LXC.
 # De enige installatiecode die op de hypervisor draait, staat in dit bestand.
 # Voor een gecontroleerde lokale checkout: bash ./install.sh --local
+# Alleen het Proxmox-menu installeren: bash ./install.sh --install-menu
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
@@ -61,6 +62,25 @@ valid_ipv4() {
     local IFS=.
     for part in $ip; do ((10#$part <= 255)) || return 1; done
 }
+install_proxmox_menu() {
+    local entry existing
+    entry=$(awk '/^[^/]+\/scripts\/helderdns-menu-proxmox$/ {print; exit}' "$TEMP/files")
+    [[ -n $entry ]] || die 'Het Proxmox-menu ontbreekt in de broncode.'
+    tar -xOf "$TEMP/project.tar.gz" "$entry" > "$TEMP/helderdns-menu-proxmox"
+    install -d -m 0755 /usr/local/sbin
+    install -o root -g root -m 0755 "$TEMP/helderdns-menu-proxmox" /usr/local/sbin/helderdns-menu
+    existing=$(command -v update 2>/dev/null || true)
+    if [[ -n $existing && $existing != /usr/local/sbin/update ]] && ! grep -Fq 'Interactive HelderDNS maintenance menu from a Proxmox VE node shell' "$existing" 2>/dev/null; then
+        say "Het bestaande commando update blijft onaangeraakt. Gebruik /usr/local/sbin/helderdns-menu."
+        return 0
+    fi
+    if [[ -e /usr/local/sbin/update ]] && ! grep -Fq 'Interactive HelderDNS maintenance menu from a Proxmox VE node shell' /usr/local/sbin/update; then
+        say 'Het bestaande /usr/local/sbin/update blijft onaangeraakt. Gebruik /usr/local/sbin/helderdns-menu.'
+        return 0
+    fi
+    install -o root -g root -m 0755 "$TEMP/helderdns-menu-proxmox" /usr/local/sbin/update
+    say 'Proxmox-menu geïnstalleerd: voer update uit (of helderdns-menu).'
+}
 make_lxc() {
     local id disk templates template bridge ip gw net dns vlan tmp deadline ready=0
     bridge=${HD_BRIDGE:-vmbr0}; ip=${HD_IP:-dhcp}; gw=${HD_GW:-}; vlan=${HD_VLAN:-}; dns=${HD_BOOT_DNS:-9.9.9.9}
@@ -72,7 +92,7 @@ make_lxc() {
     net="name=eth0,bridge=$bridge,type=veth,ip=$ip"
     if [[ $ip != dhcp ]]; then
         if [[ ! $ip =~ /([1-9]|[12][0-9]|3[0-2])$ ]] || ! valid_ipv4 "${ip%/*}" || ! valid_ipv4 "$gw"; then
-            die 'Gebruik HD_IP=192.168.88.10/24 en HD_GW=192.168.88.1 met passende vrije adressen.'
+            die 'Gebruik HD_IP=192.168.178.10/24 en HD_GW=192.168.178.1 met passende vrije adressen.'
         fi
         [[ ${ip%/*} != "$dns" && ${ip%/*} != "$gw" ]] || die 'Het IP-adres van de LXC moet uniek zijn.'
         net+=",gw=$gw"
@@ -121,23 +141,26 @@ make_lxc() {
     pct push "$id" "$TEMP/project.tar.gz" "$tmp/project.tar.gz" --perms 0600
     # The quoted block is interpreted only in the new container.
     # shellcheck disable=SC2016
-    pct exec "$id" --keep-env 0 -- env "HD_LAN=${HD_LAN:-}" "HD_ADMIN=${HD_ADMIN:-}" bash -ec '
+    pct exec "$id" --keep-env 0 -- env "HD_LAN=${HD_LAN:-}" "HD_ADMIN=${HD_ADMIN:-}" "HD_BLOCK_IP=${HD_BLOCK_IP:-}" bash -ec '
         dir=$1
         trap '\''rm -rf -- "$dir"'\'' EXIT
         tar -xzf "$dir/project.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$dir"
         bash "$dir/scripts/install-lxc.sh"
     ' -- "$tmp"
+    install_proxmox_menu
     say "Gereed. CT $id start mee met de node. Beheershell: pct enter $id"
     if [[ $ip == dhcp ]]; then printf '  Maak de DHCP-lease van deze LXC eerst statisch op de MikroTik.\n'; fi
 }
 main() {
     [[ $EUID == 0 ]] || die 'Start deze opdracht als root.'
-    [[ $# == 0 || ( $# == 1 && $1 == --local ) ]] || die 'Gebruik: bash install.sh [--local]'
-    local mode=lxc
+    [[ $# == 0 || ( $# == 1 && ( $1 == --local || $1 == --install-menu ) ) ]] || die 'Gebruik: bash install.sh [--local|--install-menu]'
+    local mode=lxc menu_only=0 source_mode=${1:-}
+    if [[ ${1:-} == --install-menu ]]; then menu_only=1; source_mode=''; fi
     if [[ -d /etc/pve ]] && command -v pct >/dev/null && command -v pveam >/dev/null; then
         mode=pve
         command -v curl >/dev/null || die 'Installeer eerst curl op deze node.'
     else
+        ((menu_only==0)) || die '--install-menu werkt alleen op een Proxmox VE-node.'
         check_lxc
         if ! command -v curl >/dev/null || [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
             export DEBIAN_FRONTEND=noninteractive
@@ -149,7 +172,11 @@ main() {
     flock -n 9 || die 'Er loopt al een installatie.'
     TEMP=$(mktemp -d /var/tmp/helderdns.XXXXXXXX)
     trap cleanup EXIT
-    get_source "${1:-}"
+    get_source "$source_mode"
+    if ((menu_only)); then
+        install_proxmox_menu
+        return 0
+    fi
     if [[ $mode == pve ]]; then
         make_lxc
     else

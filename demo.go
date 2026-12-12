@@ -19,7 +19,7 @@ var ads = []string{"doubleclick.net", "googleadservices.com", "adservice.google.
 var threats = []string{"pakket-controle.test", "account-melding.example", "spoedbetaling.test", "factuur-help.test", "loterij-prijs.example"}
 
 func demoIP(i int) string {
-	return fmt.Sprintf("192.168.88.%d", []int{21, 34, 17, 42, 29, 7, 35, 64, 56, 32, 1, 12, 51, 28, 14, 81, 76, 99}[i])
+	return fmt.Sprintf("192.168.178.%d", []int{21, 34, 17, 42, 29, 7, 35, 64, 56, 32, 1, 12, 51, 28, 14, 81, 76, 99}[i])
 }
 func (a *app) demoEvent(r *rand.Rand, ts int64, rate, active int) event {
 	i := r.IntN(active)
@@ -107,7 +107,7 @@ func (a *app) seedDemo() error {
 			return err
 		}
 	}
-	for _, record := range []Record{{Domain: "nas.home.arpa", IP: "192.168.88.12"}, {Domain: "printer.home.arpa", IP: "192.168.88.30"}} {
+	for _, record := range []Record{{Domain: "nas.home.arpa", IP: "192.168.178.12"}, {Domain: "printer.home.arpa", IP: "192.168.178.30"}} {
 		if err = a.cfg.record(record); err != nil {
 			return err
 		}

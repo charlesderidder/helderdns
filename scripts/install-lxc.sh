@@ -22,6 +22,7 @@ cleanup() {
         if [[ -s $BACKUP/old-bin && -s $BACKUP/old-unit ]]; then
             install -m 0755 "$BACKUP/old-bin" "$BIN"
             install -m 0644 "$BACKUP/old-unit" "$UNIT"
+            if [[ -s $BACKUP/old-auth ]]; then install -o helderdns -g helderdns -m 0600 "$BACKUP/old-auth" "$DATA/beheer.json"; fi
             systemctl daemon-reload
             if ((RUNNING)); then systemctl start helderdns.service; fi
             say 'Oude binary en unit teruggezet. Controleer de dienst.'
@@ -39,6 +40,7 @@ main() {
     [[ $ID == debian && $VERSION_ID == 13 ]] || die 'Debian 13 is vereist.'
     [[ -d /run/systemd/system ]] || die 'Geen systemd gevonden.'
     [[ ${HD_LAN:-} =~ ^[a-fA-F0-9:.,/]*$ && ${HD_ADMIN:-} =~ ^[a-fA-F0-9:.,/]*$ ]] || die 'Gebruik komma-gescheiden CIDR-netwerken, zonder spaties.'
+    [[ -z ${HD_BLOCK_IP:-} || ${HD_BLOCK_IP} =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die 'HD_BLOCK_IP moet een IPv4-adres zijn.'
     exec 8>/run/helderdns-setup.lock
     flock -n 8 || die 'Er loopt al een installatie in deze LXC.'
     trap cleanup EXIT
@@ -49,8 +51,8 @@ main() {
     if systemctl is-active --quiet helderdns.service; then RUNNING=1; fi
     if ((RUNNING==0)); then
         local used
-        used=$(ss -H -lntu '( sport = :53 or sport = :8443 )')
-        [[ -z $used ]] || die 'Poort 53 of 8443 is al bezet. Gebruik een schone LXC. Geen andere dienst is uitgeschakeld.'
+        used=$(ss -H -lntu '( sport = :53 or sport = :80 or sport = :8443 )')
+        [[ -z $used ]] || die 'Poort 53, 80 of 8443 is al bezet. Gebruik een schone LXC. Geen andere dienst is uitgeschakeld.'
     fi
     if ! id helderdns >/dev/null 2>&1; then
         useradd --system --user-group --home-dir "$DATA" --no-create-home --shell /usr/sbin/nologin helderdns
@@ -70,13 +72,15 @@ main() {
     if [[ ! -e $ENVFILE ]]; then
         {
             printf '# Reeksen in CIDR-notatie. Na een wijziging: systemctl restart helderdns\n'
-            printf 'HD_LAN=%s\n' "${HD_LAN:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10}"
-            if [[ -n ${HD_ADMIN:-} ]]; then printf 'HD_ADMIN=%s\n' "$HD_ADMIN"; else printf '# HD_ADMIN=192.168.88.0/24\n'; fi
+            printf 'HD_LAN=%s\n' "${HD_LAN:-192.168.178.0/24}"
+            if [[ -n ${HD_ADMIN:-} ]]; then printf 'HD_ADMIN=%s\n' "$HD_ADMIN"; else printf '# HD_ADMIN=192.168.178.0/24\n'; fi
+            if [[ -n ${HD_BLOCK_IP:-} ]]; then printf 'HD_BLOCK_IP=%s\n' "$HD_BLOCK_IP"; fi
         } > "$ENVFILE"
     fi
     say 'Installeer de dienst, beheerlogin en het HTTPS-certificaat.'
     if [[ -s $BIN ]]; then cp -p "$BIN" "$BACKUP/old-bin"; fi
     if [[ -s $UNIT ]]; then cp -p "$UNIT" "$BACKUP/old-unit"; fi
+    if [[ -s $DATA/beheer.json ]]; then cp -p "$DATA/beheer.json" "$BACKUP/old-auth"; fi
     if ((RUNNING)); then systemctl stop helderdns.service; fi
     SWITCH=1
     install -o root -g root -m 0755 "$BUILD/helderdns" "$BIN"
@@ -84,13 +88,21 @@ main() {
     as_service init > "$BACKUP/first"
     systemctl daemon-reload
     systemctl enable --now helderdns.service
-    local ok=0 address
+    local ok=0 address menu_alias=1
     for _ in {1..20}; do
         if as_service check > "$BACKUP/check" 2>&1; then ok=1; break; fi
         sleep 1
     done
     if ((ok==0)); then cat "$BACKUP/check" >&2; die 'De lokale zelftest is mislukt.'; fi
     SWITCH=0
+    install -o root -g root -m 0755 "$DIR/scripts/helderdns-update" /usr/local/bin/helderdns-update
+    install -o root -g root -m 0755 "$DIR/scripts/helderdns-menu-lxc" /usr/local/bin/helderdns-menu
+    if [[ -e /usr/local/bin/update ]] && ! grep -Fq 'Interactive maintenance menu for HelderDNS' /usr/local/bin/update; then
+        menu_alias=0
+    elif command -v update >/dev/null && [[ $(command -v update) != /usr/local/bin/update ]]; then
+        menu_alias=0
+    fi
+    if ((menu_alias)); then install -o root -g root -m 0755 "$DIR/scripts/helderdns-menu-lxc" /usr/local/bin/update; else say 'Er bestaat al een commando update; gebruik helderdns-menu om dit menu te openen.'; fi
     address=$(ip -o -4 addr show scope global | awk 'NR==1{split($4,a,"/");print a[1]}')
     say "Klaar: HelderDNS $(as_service version)"
     cat "$BACKUP/check"
@@ -98,6 +110,7 @@ main() {
     printf '  Vergelijk deze vingerafdruk met het certificaat in de browser:\n  '
     openssl x509 -noout -fingerprint -sha256 -in "$DATA/web.crt"
     if [[ -s $BACKUP/first ]]; then cat "$BACKUP/first"; else printf '\n  Je bestaande wachtwoord en gegevens zijn behouden.\n'; fi
+    printf '  Onderhoudsmenu: voer update uit (of helderdns-menu bij een naamconflict).\n'
     printf '  Test eerst één apparaat. Daarna: MikroTik > IP > DHCP Server > Networks.\n  Zie installatie.md voor netwerk, privacy, updates en herstel.\n'
 }
 main "$@"

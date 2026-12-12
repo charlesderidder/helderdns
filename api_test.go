@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -91,7 +92,7 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 	must(t, err)
 	defer hist.close()
 	a := &app{cfg: cfg, hist: hist, auth: auth, dns: newResolver(cfg, hist, allow), admin: allow, start: time.Now(), refresh: make(chan struct{}, 1)}
-	const origin = "https://192.168.88.10:8443"
+	const origin = "https://192.168.178.10:8443"
 	var cookie *http.Cookie
 	req := func(path, body, from string, expected int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -100,7 +101,7 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 			method = "POST"
 		}
 		r := httptest.NewRequest(method, origin+path, strings.NewReader(body))
-		r.RemoteAddr = "192.168.88.25:1234"
+		r.RemoteAddr = "192.168.178.25:1234"
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-HelderDNS", "1")
 		r.Header.Set("Origin", from)
@@ -117,24 +118,39 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 	req("/", "", origin, 200)
 	req("/api/state", "", origin, 401)
 	req("/api/extensie.zip", "", origin, 401)
-	req("/api/login", `{"password":""}`, origin, 401)
-	login := fmt.Sprintf(`{"password":%q}`, pw)
+	req("/api/login", `{"username":"beheerder","password":""}`, origin, 401)
+	login := fmt.Sprintf(`{"username":"beheerder","password":%q}`, pw)
 	w := req("/api/login", login, origin, 200)
 	cookie = w.Result().Cookies()[0]
 	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatal("unsafe cookie")
 	}
 	state := req("/api/state", "", origin, 200).Body.String()
-	if strings.Contains(state, pw) || strings.Contains(state, auth.cred.Salt) || strings.Contains(state, "\"hash\"") {
+	if strings.Contains(state, pw) || strings.Contains(state, "\"hash\"") || strings.Contains(state, "totpSecret") {
 		t.Fatal("credentials in API state")
 	}
+	created := req("/api/users", `{"username":"view-1","role":"viewer"}`, origin, 201)
+	var viewer struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	must(t, json.Unmarshal(created.Body.Bytes(), &viewer))
+	if viewer.Username != "view-1" || len(viewer.Password) < 30 {
+		t.Fatal("invalid one-time account credentials")
+	}
+	usersReply := req("/api/users", "", origin, 200).Body.String()
+	if strings.Contains(usersReply, "password") || strings.Contains(usersReply, "hash") || strings.Contains(usersReply, "Secret") {
+		t.Fatal("private auth material in user list")
+	}
+	req("/api/users/role", `{"username":"view-1","role":"admin"}`, origin, 200)
+	req("/api/users/role", `{"username":"view-1","role":"viewer"}`, origin, 200)
 	req("/api/pause", `{"minutes":5}`, "https://other.example", 403)
 	req("/api/pause", `{"minutes":5}`, origin, 200)
 	req("/api/pause", `{"minutes":0}`, origin, 200)
 	req("/api/client", `{"ip":"10.0.0.8","name":"Telefoon","kind":"smartphone"}`, origin, 200)
 	req("/api/rule", `{"domain":"ads.test","action":"block","sub":true}`, origin, 200)
 	req("/api/rule", `{"domain":"t.test","action":"block","extra":true}`, origin, 400)
-	req("/api/record", `{"domain":"nas.home.arpa","ip":"192.168.88.18"}`, origin, 200)
+	req("/api/record", `{"domain":"nas.home.arpa","ip":"192.168.178.18"}`, origin, 200)
 	w = req("/api/check?domain=x.ads.test", "", origin, 200)
 	var d decision
 	must(t, json.Unmarshal(w.Body.Bytes(), &d))
@@ -152,6 +168,10 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 	if hist.days.Load() != 0 {
 		t.Error("logging remained enabled")
 	}
+	a.dns.portalIP = nil
+	req("/api/settings", `{"days":0,"upstream":"quad9","cache":true,"response":"portal","custom":""}`, origin, 400)
+	a.dns.portalIP = net.ParseIP("192.0.2.55")
+	req("/api/settings", `{"days":0,"upstream":"quad9","cache":true,"response":"portal","custom":"","portalTitle":"Geblokkeerd","portalMessage":"Test","portalShowReason":false}`, origin, 200)
 	newPW := rand.Text()
 	w = req("/api/password", fmt.Sprintf(`{"old":%q,"password":%q}`, pw, newPW), origin, 200)
 	req("/api/state", "", origin, 401)
@@ -159,8 +179,41 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 	req("/api/state", "", origin, 200)
 	req("/api/logout", "{}", origin, 200)
 	req("/api/state", "", origin, 401)
-	if auth.matches(pw) || !auth.matches(newPW) {
+	if auth.matches("beheerder", pw) || !auth.matches("beheerder", newPW) {
 		t.Fatal("password rotation failed")
+	}
+	cookie = nil
+	viewerLogin := fmt.Sprintf(`{"username":%q,"password":%q}`, viewer.Username, viewer.Password)
+	w = req("/api/login", viewerLogin, origin, 200)
+	cookie = w.Result().Cookies()[0]
+	state = req("/api/state", "", origin, 200).Body.String()
+	if !strings.Contains(state, `"role":"viewer"`) {
+		t.Fatal("read-only role missing from state")
+	}
+	req("/api/users", "", origin, 403)
+	req("/api/pause", `{"minutes":5}`, origin, 403)
+	secretReply := req("/api/totp/setup", fmt.Sprintf(`{"password":%q}`, viewer.Password), origin, 200)
+	var setup struct {
+		Secret string `json:"secret"`
+		URI    string `json:"uri"`
+	}
+	must(t, json.Unmarshal(secretReply.Body.Bytes(), &setup))
+	if setup.Secret == "" || !strings.Contains(setup.URI, "otpauth://totp/") {
+		t.Fatal("missing TOTP enrollment secret")
+	}
+	code, _ := totpCode(setup.Secret, time.Now().Unix()/30)
+	req("/api/totp/enable", fmt.Sprintf(`{"code":%q}`, code), origin, 200)
+	if info, ok := auth.accountInfo("view-1"); !ok || !info.TOTPEnabled {
+		t.Fatal("viewer failed to enable TOTP")
+	}
+	viewerCookie := cookie
+	cookie = nil
+	req("/api/login", fmt.Sprintf(`{"username":%q,"password":%q,"code":%q}`, viewer.Username, viewer.Password, code), origin, 401)
+	cookie = viewerCookie
+	next, _ := totpCode(setup.Secret, time.Now().Unix()/30+1)
+	req("/api/totp/disable", fmt.Sprintf(`{"password":%q,"code":%q}`, viewer.Password, next), origin, 200)
+	if info, _ := auth.accountInfo("view-1"); info.TOTPEnabled {
+		t.Fatal("viewer failed to disable TOTP")
 	}
 	for _, host := range []string{"example.org:8443", "untrusted.local"} {
 		if validWebHost(host) {

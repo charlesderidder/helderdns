@@ -1,8 +1,8 @@
 # HelderDNS
 
-**Een lokaal DNS-filter met een eenvoudig Nederlandstalig dashboard voor Proxmox LXC.** Open source · MIT · versie 1.0.0.
+**Een lokaal DNS-filter met een eenvoudig Nederlandstalig dashboard voor Proxmox LXC.** Open source · MIT · versie 1.3.0.
 
-> HelderDNS is geen internetproxy. Het filtert en logt uitsluitend DNS-aanvragen die de dienst bereiken. Het ziet geen bezochte pagina-inhoud, volledige URL's, HTTPS-verkeer of wachtwoorden. Een MikroTik die DNS doorstuurt kan als client zichtbaar zijn; zie [`installatie.md`](installatie.md) voor de twee netwerkkeuzes.
+> HelderDNS is geen volledige internetproxy. Het filtert DNS-aanvragen en kan optioneel een instelbare blokkadepagina tonen bij gewone HTTP. HTTPS wordt niet onderschept; DNS-logs bevatten domeinnamen, geen HTTPS-paden, pagina-inhoud of wachtwoorden. Een MikroTik die DNS doorstuurt kan als DNS-client zichtbaar zijn; zie [`installatie.md`](installatie.md) voor de netwerkkeuzes.
 
 ## Snel installeren
 
@@ -12,7 +12,7 @@ Publiceer eerst deze projectbestanden in de hoofdmap van `charlesderidder/helder
 curl -fsSL https://raw.githubusercontent.com/charlesderidder/helderdns/main/install.sh | bash
 ```
 
-De helper maakt een unprivileged Debian 13 LXC aan en installeert de dienst vanuit de publieke GitHub-broncode. Dashboard: `https://<LXC-IP>:8443/`. Het installatiescript toont het willekeurige eenmalige wachtwoord en de SHA-256-certificaatvingerafdruk. Maak het container-IP vast in DHCP. Een bestaande Debian 13 LXC kan worden geïnstalleerd of bijgewerkt door dezelfde opdracht **binnen de LXC** uit te voeren.
+De helper maakt een unprivileged Debian 13 LXC aan en installeert de dienst vanuit de publieke GitHub-broncode. Dashboard: `https://<LXC-IP>:8443/`. Het installatiescript toont het willekeurige eenmalige wachtwoord en de SHA-256-certificaatvingerafdruk. Maak het container-IP vast in DHCP. Werk een bestaande installatie met één opdracht bij: `helderdns-update` (uitvoeren als root binnen de LXC). Configuratie, wachtwoord en DNS-logboek blijven behouden. Nieuwe installaties gebruiken `192.168.178.0/24` als standaard LAN-toegangsnetwerk; pas `HD_LAN` en eventueel `HD_ADMIN` aan voor jouw subnetten.
 
 **Geen echte proxy:** een DNS-serverinstelling routeert niet alle internetpakketten door HelderDNS. DNS-rapporten gaan alleen over domeinnaamopvragingen. Alleen bij directe DHCP-uitgifte van het LXC-adres als DNS aan clients kan HelderDNS die client-IP's onderscheiden. Houd anders rekening met de MikroTik als zichtbare DNS-client.
 
@@ -24,7 +24,10 @@ Zie [`installatie.md`](installatie.md) voor volledige GitHub-publicatie, Proxmox
 - Algemeen en beveiligingsgerichte host-/domeinblokkeerlijsten, automatische updates, uitzonderingen en per-clientregels.
 - Dashboard met statistieken, tijdreeksen, apparaten, domeinen, DNS-recordtypen, responscodes en exporteerbaar logboek.
 - Lokale DNS-records, tijdelijke globale pauze, DNS-cache en configureerbare logretentie.
-- HTTPS-dashboard, eenmalig gegenereerd beheerderswachtwoord, rate limiting, sessies en CIDR-toegangsbeperking.
+- Optionele, instelbare HTTP-blokkeerpagina met URL en reden. HTTPS wordt niet onderschept; de browser toont daar meestal een eigen verbindingsfout.
+- HTTPS-dashboard met meerdere accounts (beheerder of alleen-lezen), individuele wachtwoordhashes en optionele TOTP-2FA per gebruiker; rate limiting, sessies en CIDR-toegangsbeperking.
+- Account- en tweestapsverificatiebeheer vanuit Instellingen. Root kan via de CLI een account herstellen; dat maakt een nieuw eenmalig wachtwoord en schakelt de 2FA van die account uit.
+- Interactief terminalmenu met `update` in de HelderDNS-LXC en vanaf de Proxmox-node; bij een commando-conflict is `helderdns-menu` beschikbaar.
 - Optionele Chromium Formulierwacht: lokale waarschuwing over HTTP/wachtwoordveld of HTTP-formulierbestemming. **Leest, verstuurt of bewaart geen veldinhoud, gebruikersnamen of wachtwoorden.**
 - Interactieve, volledig fictieve demo, zonder echte DNS, login of netwerkdownloads.
 
@@ -45,7 +48,7 @@ Optionele offline controle van het Proxmox-script (mockt de Proxmox-commando's; 
 bash tests/installer.sh
 ```
 
-De demo luistert standaard alleen op `127.0.0.1:8080` en gebruikt fictieve data. Als je bewust de demo op je LAN bindt, gebruik geen privédata. De normale dienst vereist root/capability voor poort 53; de installer configureert systemd met een niet-rootgebruiker en `CAP_NET_BIND_SERVICE`.
+De demo luistert standaard alleen op `127.0.0.1:8080` en gebruikt fictieve data. Als je bewust de demo op je LAN bindt, gebruik geen privédata. De normale dienst vereist lage poorten: DNS UDP/TCP 53, de HTTP-blokkeerserver op TCP 80 en het beheer-dashboard via HTTPS TCP 8443. De installer configureert systemd met een niet-rootgebruiker en `CAP_NET_BIND_SERVICE`.
 
 ## Standaard databronnen en licenties
 

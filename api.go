@@ -117,9 +117,34 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !a.demo && !a.auth.session(r) {
-		fail(w, 401, "log in om verder te gaan")
-		return
+	username, role := "demo", "admin"
+	if !a.demo {
+		var ok bool
+		username, role, ok = a.auth.sessionUser(r)
+		if !ok {
+			fail(w, 401, "log in om verder te gaan")
+			return
+		}
+		if r.Method == "GET" && r.URL.Path == "/api/users" && role != "admin" {
+			fail(w, 403, "alleen een beheerder kan accounts bekijken")
+			return
+		}
+		if r.Method == "POST" && role != "admin" && !slices.Contains([]string{"/api/logout", "/api/password", "/api/totp/setup", "/api/totp/enable", "/api/totp/disable", "/api/discovery/scan"}, r.URL.Path) {
+			fail(w, 403, "alleen een beheerder kan deze wijziging uitvoeren")
+			return
+		}
+		if r.Method == "POST" && r.URL.Path == "/api/users" {
+			a.createUserAPI(w, r)
+			return
+		}
+		if r.Method == "POST" && r.URL.Path == "/api/totp/setup" {
+			a.setupTOTPAPI(w, r, username)
+			return
+		}
+		if r.Method == "POST" && r.URL.Path == "/api/discovery/scan" {
+			a.scanNetworkAPI(w, r)
+			return
+		}
 	}
 	if r.Method == "GET" {
 		a.readAPI(w, r)
@@ -144,7 +169,9 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var p struct {
+		Username string `json:"username"`
 		Password string `json:"password"`
+		Code     string `json:"code"`
 	}
 	if decode(r, &p) != nil {
 		fail(w, 400, "ongeldige invoer")
@@ -153,12 +180,84 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	// Atomically authenticate and issue a session with respect to password changes.
 	a.mutate.Lock()
 	defer a.mutate.Unlock()
-	if !a.auth.matches(p.Password) {
-		fail(w, 401, "onjuist beheerwachtwoord")
+	if !a.auth.authenticate(p.Username, p.Password, p.Code) {
+		fail(w, 401, "gebruikersnaam, wachtwoord of authenticatorcode onjuist")
 		return
 	}
-	a.auth.signIn(w)
+	a.auth.signIn(w, strings.ToLower(strings.TrimSpace(p.Username)))
 	jsonOut(w, 200, map[string]bool{"ok": true})
+}
+func (a *app) scanNetworkAPI(w http.ResponseWriter, r *http.Request) {
+	_, role, ok := a.auth.sessionUser(r)
+	if !ok {
+		fail(w, 401, "log in om verder te gaan")
+		return
+	}
+	if role != "admin" {
+		fail(w, 403, "alleen een beheerder kan een actieve scan starten")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	devices, scanned, err := a.dns.discovery.scan(ctx)
+	if err != nil {
+		jsonOut(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "scanned": scanned, "devices": devices})
+		return
+	}
+	jsonOut(w, 200, map[string]any{"scanned": scanned, "responded": len(devices), "devices": devices})
+}
+func (a *app) createUserAPI(w http.ResponseWriter, r *http.Request) {
+	a.mutate.Lock()
+	defer a.mutate.Unlock()
+	_, role, ok := a.auth.sessionUser(r)
+	if !ok {
+		fail(w, 401, "log in om verder te gaan")
+		return
+	}
+	if role != "admin" {
+		fail(w, 403, "alleen een beheerder kan accounts toevoegen")
+		return
+	}
+	var x struct {
+		Username string `json:"username"`
+		Role     string `json:"role"`
+	}
+	if err := decode(r, &x); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	password, err := a.auth.createUser(x.Username, x.Role)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	jsonOut(w, 201, map[string]string{"username": strings.ToLower(strings.TrimSpace(x.Username)), "password": password})
+}
+func (a *app) setupTOTPAPI(w http.ResponseWriter, r *http.Request, username string) {
+	if !a.auth.totpAttempts.take(peer(r.RemoteAddr)) {
+		fail(w, 429, "te veel 2FA-pogingen; wacht even")
+		return
+	}
+	a.mutate.Lock()
+	defer a.mutate.Unlock()
+	current, _, ok := a.auth.sessionUser(r)
+	if !ok || current != username {
+		fail(w, 401, "log in om verder te gaan")
+		return
+	}
+	var x struct {
+		Password string `json:"password"`
+	}
+	if err := decode(r, &x); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	secret, uri, err := a.auth.setupTOTP(username, x.Password)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	jsonOut(w, 200, map[string]string{"secret": secret, "uri": uri})
 }
 func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 	if len(r.URL.RawQuery) > 2048 {
@@ -175,10 +274,29 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 	case "/api/state":
 		p := a.cfg.cur.Load()
 		ips := localIPs()
+		portalIP := ""
 		if a.demo {
-			ips = []string{"192.168.88.10"}
+			ips = []string{"192.168.178.10"}
+			portalIP = "192.168.178.10"
+		} else if a.dns.portalIP != nil {
+			portalIP = a.dns.portalIP.String()
 		}
-		data = map[string]any{"config": p.Config, "version": version, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": a.busy.Load() || len(a.refresh) > 0, "names": len(p.byName), "ips": ips, "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name}
+		user, role := "demo", "admin"
+		mfa := false
+		if !a.demo {
+			user, role, _ = a.auth.sessionUser(r)
+			info, ok := a.auth.accountInfo(user)
+			mfa = ok && info.TOTPEnabled
+		}
+		data = map[string]any{"config": p.Config, "version": version, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": a.busy.Load() || len(a.refresh) > 0, "names": len(p.byName), "ips": ips, "portalIP": portalIP, "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
+	case "/api/users":
+		if a.demo {
+			data = []accountSummary{}
+		} else {
+			data = a.auth.allAccounts()
+		}
+	case "/api/discovery":
+		data = map[string]any{"devices": a.dns.discovery.list(), "lan": env("HD_LAN", privateLAN)}
 	case "/api/stats":
 		data, err = a.hist.stats(ctx, f)
 	case "/api/groups":
@@ -226,10 +344,14 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, 200, data)
 }
 func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
-	if a.demo && slices.Contains([]string{"/api/password", "/api/list", "/api/refresh", "/api/login", "/api/logout"}, r.URL.Path) {
+	if a.demo && slices.Contains([]string{"/api/password", "/api/list", "/api/refresh", "/api/login", "/api/logout", "/api/users", "/api/users/delete", "/api/users/role", "/api/totp/setup", "/api/totp/enable", "/api/totp/disable", "/api/discovery/scan"}, r.URL.Path) {
 		return errors.New("alleen beschikbaar in je eigen installatie")
 	}
 	var err error
+	username := "demo"
+	if !a.demo {
+		username, _, _ = a.auth.sessionUser(r)
+	}
 	switch r.URL.Path {
 	case "/api/logout":
 		a.auth.signOut(w, r)
@@ -241,11 +363,55 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 		if err = decode(r, &x); err != nil {
 			return err
 		}
-		if !a.auth.attempts.take(peer(r.RemoteAddr)) || !a.auth.matches(x.Old) {
-			return errors.New("onjuist huidig wachtwoord of te veel pogingen")
+		if !a.auth.attempts.take(peer(r.RemoteAddr)) {
+			return errors.New("te veel pogingen; wacht 30 seconden")
 		}
-		if err = a.auth.change(x.Password); err == nil {
-			a.auth.signIn(w)
+		if err = a.auth.changePassword(username, x.Old, x.Password); err == nil {
+			a.auth.signIn(w, username)
+		}
+	case "/api/totp/enable":
+		var x struct {
+			Code string `json:"code"`
+		}
+		if !a.auth.totpAttempts.take(peer(r.RemoteAddr)) {
+			return errors.New("te veel 2FA-pogingen; wacht even")
+		}
+		if err = decode(r, &x); err == nil {
+			err = a.auth.enableTOTP(username, x.Code)
+		}
+	case "/api/totp/disable":
+		var x struct {
+			Password string `json:"password"`
+			Code     string `json:"code"`
+		}
+		if !a.auth.totpAttempts.take(peer(r.RemoteAddr)) {
+			return errors.New("te veel 2FA-pogingen; wacht even")
+		}
+		if err = decode(r, &x); err == nil {
+			err = a.auth.disableTOTP(username, x.Password, x.Code)
+		}
+	case "/api/users/delete":
+		var x struct {
+			Username string `json:"username"`
+		}
+		if err = decode(r, &x); err == nil {
+			if x.Username == username {
+				err = errors.New("gebruik een ander beheeraccount om je eigen account te verwijderen")
+			} else {
+				err = a.auth.deleteUser(x.Username)
+			}
+		}
+	case "/api/users/role":
+		var x struct {
+			Username string `json:"username"`
+			Role     string `json:"role"`
+		}
+		if err = decode(r, &x); err == nil {
+			if x.Username == username && x.Role != "admin" {
+				err = errors.New("gebruik een ander beheeraccount om je eigen rechten te wijzigen")
+			} else {
+				err = a.auth.setRole(x.Username, x.Role)
+			}
 		}
 	case "/api/settings":
 		var s Settings
@@ -254,6 +420,9 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 		}
 		if err = s.validate(); err != nil {
 			return err
+		}
+		if s.Response == "portal" && a.dns.portalIP == nil {
+			return errors.New("geen IPv4-adres gevonden voor de HTTP-blokkeerpagina; stel HD_BLOCK_IP in")
 		}
 		old := a.cfg.cur.Load().Settings
 		if err = a.cfg.update(false, func(c *Config) error { c.Settings = s; return nil }); err == nil {
