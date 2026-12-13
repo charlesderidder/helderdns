@@ -21,6 +21,9 @@ main() {
     TEMP=$(mktemp -d /var/tmp/helderdns-update.XXXXXXXX)
     trap cleanup EXIT
     say "Download HelderDNS ($REF); bestaande configuratie en gegevens blijven staan."
+    HD_BUILD_COMMIT=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 \
+        "https://api.github.com/repos/$REPO/commits/$REF" 2>/dev/null | grep -Eo '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' | head -n1 | sed -E 's/.*"([0-9a-f]{40})"/\1/' || true)
+    if [[ $HD_BUILD_COMMIT =~ ^[0-9a-f]{40}$ ]]; then export HD_BUILD_COMMIT; else HD_BUILD_COMMIT=unknown; export HD_BUILD_COMMIT; say 'GitHub-commit-id kon niet worden opgehaald; versiecontrole blijft beschikbaar.'; fi
     curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 15 --max-time 180 \
         "https://codeload.github.com/$REPO/tar.gz/$REF" -o "$TEMP/source.tar.gz" || die 'Download mislukt. Controleer de GitHub-repository en netwerkverbinding.'
     tar -tzf "$TEMP/source.tar.gz" > "$TEMP/files" || die 'Het gedownloade bronarchief is ongeldig.'

@@ -74,7 +74,7 @@ func TestPortalSettingsValidateAndMigrate(t *testing.T) {
 	if len(s.PortalTitle) == 0 || s.PortalMessage == "" {
 		t.Fatal("portal defaults were not populated")
 	}
-	s.PortalMessage = strings.Repeat("x", 601)
+	s.PortalMessage = strings.Repeat("x", 16001)
 	if err := s.validate(); err == nil {
 		t.Fatal("oversized portal message accepted")
 	}

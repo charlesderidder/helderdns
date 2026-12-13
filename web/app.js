@@ -35,6 +35,7 @@ const pages = {
   domeinen: ['Domeinen', 'globe'],
   veiligheid: ['Veiligheid', 'shield-alert'],
   regels: ['Filterregels', 'list-filter'],
+  beleid: ['Profielen & schema’s', 'calendar-days'],
   lijsten: ['Blokkeerlijsten', 'list-checks'],
   lokaal: ['Lokale DNS', 'network'],
   instellingen: ['Instellingen', 'settings'],
@@ -98,7 +99,8 @@ let S,
   searchTimer,
   insidePlot = false;
 let showAllowed = true,
-  showBlocked = true;
+  showBlocked = true,
+  githubState = null;
 const dialog = $('#modal');
 const profile = (ip) => S.config.clients[ip] || {};
 const displayName = (ip) => profile(ip).name || ip;
@@ -771,8 +773,16 @@ function remove(kind, id, name) {
 function lists() {
   const lists = S.config.lists,
     enabled = lists.filter((l) => l.enabled),
-    bad = enabled.filter((l) => l.error);
-  return `<div class="three">${mini('globe', 'green', 'Unieke domeinen', num(S.names))}${mini('list-checks', 'blue', 'Ingeschakeld', enabled.length + ' / ' + lists.length)}${mini('refresh-cw', bad.length ? 'red' : 'violet', 'Met fouten', num(bad.length))}</div>
+    usedCategories = new Set();
+  for (const schedule of S.config.schedules || []) {
+    if (!schedule.enabled) continue;
+    const profileIds = [schedule.defaultProfile, ...(schedule.windows || []).map((w) => w.profile)];
+    for (const item of S.config.policyProfiles || [])
+      if (profileIds.includes(item.id)) (item.categories || []).forEach((cat) => usedCategories.add(cat));
+  }
+  const active = lists.filter((l) => l.enabled || usedCategories.has(l.category));
+  const bad = active.filter((l) => l.error);
+  return `<div class="three">${mini('globe', 'green', 'Unieke domeinen', num(S.names))}${mini('list-checks', 'blue', 'Altijd actief', enabled.length + ' / ' + lists.length)}${mini('refresh-cw', bad.length ? 'red' : 'violet', 'Met fouten', num(bad.length))}</div>
   <section class="panel tablePanel">${titleRow('Bronnen', chip(S.updating ? 'Bezig met bijwerken' : 'Dagelijks bijgewerkt', S.updating ? 'blue' : 'green'))}
   ${
     lists
@@ -780,10 +790,10 @@ function lists() {
         (
           l
         ) => `<div class="feedRow"><span class="circle ${l.kind === 'security' ? 'violet' : 'green'}">${ic(l.kind === 'security' ? 'shield-check' : 'list-checks', 19)}</span>
-    <div class="grow"><div class="feedName"><span class="break">${esc(l.name)}</span>${chip(l.kind === 'security' ? 'Veiligheid' : 'Algemeen', l.kind === 'security' ? 'violet' : 'gray')}</div>
+    <div class="grow"><div class="feedName"><span class="break">${esc(l.name)}</span>${chip(l.kind === 'security' ? 'Veiligheidssignaal' : 'Algemeen', l.kind === 'security' ? 'violet' : 'gray')}${chip(policyCategories[l.category] || (l.category === 'security' ? 'Veiligheid · algemeen' : 'Algemene lijst'))}</div>
       <span class="url">${esc(l.url)}</span>${l.error ? `<span class="dangerText">${esc(l.error)}${l.count ? ' · Laatste goede versie behouden.' : ''}</span>` : ''}</div>
     <div class="feedTime"><b>${num(l.count)}</b> domeinen <small>${stamp(l.updated)}</small></div>
-    <input aria-label="Schakel ${esc(l.name)} in of uit" class="switch" type="checkbox" data-toggle="${esc(l.id)}" ${checked(l.enabled)}>
+    <input aria-label="Altijd actief: ${esc(l.name)}" title="Altijd actief, los van tijdschema’s" class="switch" type="checkbox" data-toggle="${esc(l.id)}" ${checked(l.enabled)}>
     ${remove('list', l.id, l.name)}</div>`
       )
       .join('') ||
@@ -794,7 +804,74 @@ function lists() {
       btn('add-list', 'plus', 'Lijst toevoegen', 'compact')
     )
   }</section>
-    ${notice('Gebruik een vertrouwde openbare HTTPS-bron met hostsregels of losse domeinnamen. HelderDNS blokkeert ook subdomeinen. Bij een downloadfout blijft de laatste geldige lijst actief.' + (S.demo ? ' De demo gebruikt lokale voorbeeldlijsten en downloadt niets.' : ''))}`;
+    ${notice('Het vinkje betekent altijd actief. Een bron met vinkje uit kan alsnog worden gebruikt wanneer een actief beleidsprofiel de categorie kiest. Gebruik een vertrouwde openbare HTTPS-bron met hostsregels of losse domeinnamen; HelderDNS blokkeert ook subdomeinen. Bij een downloadfout blijft de laatste geldige versie actief.' + (S.demo ? ' De demo gebruikt lokale voorbeeldlijsten en downloadt niets.' : ''))}`;
+}
+const policyCategories = {
+  threat: 'Dreigingsinformatie',
+  adult: 'Volwassen inhoud',
+  gambling: 'Gokken',
+  social: 'Sociale netwerken',
+  piracy: 'Piraterij en illegale streaming',
+};
+const weekDays = ['Zondag', 'Maandag', 'Dinsdag', 'Woensdag', 'Donderdag', 'Vrijdag', 'Zaterdag'];
+const policyProfileName = (id) => S.config.policyProfiles.find((x) => x.id === id)?.name || 'Onbekend profiel';
+function policyPage() {
+  const editable = S.demo || S.user?.role === 'admin';
+  const profiles = S.config.policyProfiles || [];
+  const schedules = S.config.schedules || [];
+  const activeProfileIDs = new Set(schedules.filter((s) => s.enabled).flatMap((s) => [s.defaultProfile, ...(s.windows || []).map((w) => w.profile)]));
+  const selectedCategories = new Set(profiles.filter((p) => activeProfileIDs.has(p.id)).flatMap((p) => p.categories || []));
+  const missingFeeds = (S.config.lists || []).filter((l) => selectedCategories.has(l.category) && (!l.count || l.error));
+  const assigned = new Set(Object.keys(S.config.clients || {}));
+  clientChoices.forEach((ip) => assigned.add(ip));
+  const clientRows = [...assigned].sort().map((ip) => {
+    const cl = profile(ip);
+    return `<tr><td>${deviceLink(ip)}</td><td>${esc(schedules.find((x) => x.id === cl.scheduleId)?.name || 'Standaardschema')}</td><td class="right">${editable ? iconBtn('edit-client', 'pencil', 'Schema aan apparaat koppelen', `data-key="${esc(ip)}"`) : ''}</td></tr>`;
+  }).join('');
+  const profileRows = profiles.map((p) => {
+    const cats = (p.categories || []).map((cat) => chip(policyCategories[cat] || cat, cat === 'threat' ? 'violet' : 'gray')).join(' ') || '<span class="muted">Alleen standaardlijsten</span>';
+    return `<div class="feedRow"><span class="circle violet">${ic('shield-check', 19)}</span><div class="grow"><div class="feedName"><b>${esc(p.name)}</b>${p.allowWins ? chip('Toestaanregels gelden', 'green') : chip('Profielblokkades gaan voor', 'yellow')}</div><div class="wrapItems">${cats}</div></div>${editable ? iconBtn('edit-policy-profile', 'pencil', 'Profiel bewerken', `data-key="${esc(p.id)}"`) : ''}${editable && p.id !== 'standard' ? remove('policyProfile', p.id, p.name) : ''}</div>`;
+  }).join('');
+  const scheduleRows = schedules.map((s) => {
+    const windows = [...(s.windows || [])].sort((a, b) => a.day - b.day).map((w) => `${weekDays[w.day]} ${w.start}–${w.end} · ${esc(policyProfileName(w.profile))}`).join('<br>') || 'Geen tijdvakken';
+    return `<div class="panel pad stack"><div class="flex gap12"><div class="grow"><div class="feedName"><h3>${esc(s.name)}</h3>${chip(s.enabled ? 'Actief' : 'Uit', s.enabled ? 'green' : 'gray')}</div><small>Buiten tijdvakken: ${esc(policyProfileName(s.defaultProfile))}</small></div>${editable ? iconBtn('edit-policy-schedule', 'pencil', 'Schema bewerken', `data-key="${esc(s.id)}"`) : ''}${editable && s.id !== S.config.defaultSchedule ? remove('schedule', s.id, s.name) : ''}</div><div class="smaller">${windows}</div>${s.id === S.config.defaultSchedule ? chip('Standaardschema voor overige apparaten', 'blue') : ''}</div>`;
+  }).join('');
+  return `<div class="stack">
+    ${missingFeeds.length ? notice(`Actieve categoriebron(nen) ontbreken of hebben een downloadfout: ${missingFeeds.map((l) => esc(l.name)).join(', ')}. Controleer <b>Blokkeerlijsten</b>; zonder geldige bron kan die categorie niet blokkeren.`, 'warn') : ''}
+    ${notice(`Schema's gebruiken lokale tijdzone <b>Europe/Amsterdam</b> met automatische zomer-/wintertijd. Een dag in een nachtvenster is de dag waarop het venster begint. Profielen en schema's zijn alleen per bron-IP betrouwbaar: geef apparaten bij voorkeur een vaste DHCP-reservering en laat ze rechtstreeks HelderDNS als DNS gebruiken. ${S.user?.role === 'viewer' && !S.demo ? 'Dit account kan de instellingen alleen bekijken.' : ''}`)}
+    <section class="panel pad stack">${titleRow('Standaardschema', '', 'clock')}<label class="field">Voor het netwerk<select id="defaultPolicySchedule" ${editable ? '' : 'disabled'}>${schedules.map((s) => `<option value="${esc(s.id)}"${selected(s.id === S.config.defaultSchedule)}>${esc(s.name)}</option>`).join('')}</select><small>Apparaten zonder eigen schema gebruiken dit schema.</small></label>${editable ? btn('save-default-schedule', 'save', 'Standaardschema opslaan', 'primary') : ''}</section>
+    <section class="panel tablePanel">${titleRow('Beleidsprofielen', editable ? btn('add-policy-profile', 'plus', 'Profiel toevoegen', 'compact') : '')}${profileRows || empty('Nog geen profielen')}</section>
+    <section class="stack">${titleRow('Tijdschema’s', editable ? btn('add-policy-schedule', 'plus', 'Schema toevoegen', 'compact') : '')}${scheduleRows}</section>
+    <section class="panel tablePanel">${titleRow('Apparaatkoppelingen', chip(num(assigned.size) + ' IP-adressen'))}${clientRows ? table(['Apparaat', 'Schema', ''], clientRows) : empty('Nog geen bekende apparaten', 'Zodra clients DNS via HelderDNS gebruiken, kun je op de pagina Apparaten een schema koppelen.')}</section>
+    ${notice('De meegeleverde extra bronnen voor dreigingen, volwassen inhoud, gokken, sociale netwerken en piraterij staan standaard uit. Het profiel “Strenger · nacht” selecteert die categorieën, maar wordt pas toegepast wanneer je een tijdschema activeert. Controleer de bronfouten en uitzonderingen na inschakelen.', 'warn')}
+  </div>`;
+}
+function policyProfileDialog(item = null) {
+  const p = item || { id: '', name: '', categories: [], allowWins: true };
+  const categories = Object.entries(policyCategories).map(([id, label]) => `<label class="checkboxLine"><input type="checkbox" name="category-${id}"${checked((p.categories || []).includes(id))}>${esc(label)}</label>`).join('');
+  modal(item ? 'Beleidsprofiel bewerken' : 'Beleidsprofiel toevoegen',
+    `<input type="hidden" name="id" value="${esc(p.id)}"><label class="field">Naam<input name="name" required maxlength="48" value="${esc(p.name)}" placeholder="Bijv. Extra bescherming"></label><div class="stack"><b>Extra categorieën</b>${categories}<small>De bestaande algemeen- en veiligheidslijsten blijven volgens hun eigen schakelaar actief. Deze categorieën voegen geselecteerde bronnen toe.</small></div><label class="checkboxLine"><input type="checkbox" name="allowWins"${checked(p.allowWins)}> Expliciete toestaanregels blijven winnen over extra profielcategorieën</label><small>Als dit uit staat, blokkeren de extra categorieën van dit profiel een overeenkomstige toestaanregel. Handmatige blokkeerregels blijven altijd gelden; een apparaat dat van filtering is uitgezonderd blijft uitgezonderd.</small>`,
+    'Profiel opslaan', async (x) => {
+      const categories = Object.keys(policyCategories).filter((id) => x[`category-${id}`] === 'on');
+      await request('policy-profile', { id: x.id, name: x.name, categories, allowWins: x.allowWins === 'on' });
+      dialog.close(); toast('Beleidsprofiel opgeslagen.'); await load();
+    });
+}
+function policyScheduleDialog(item = null) {
+  const s = item || { id: '', name: '', enabled: false, defaultProfile: 'standard', windows: [] };
+  const profiles = S.config.policyProfiles || [];
+  const choices = Object.fromEntries(profiles.map((p) => [p.id, p.name]));
+  const rows = weekDays.map((day, i) => {
+    const w = (s.windows || []).find((x) => x.day === i);
+    return `<div class="scheduleDay"><label class="checkboxLine"><input type="checkbox" name="active-${i}"${checked(!!w)}>${day}</label><label class="field">Van<input type="time" name="start-${i}" value="${esc(w?.start || '22:00')}"></label><label class="field">Tot<input type="time" name="end-${i}" value="${esc(w?.end || '06:00')}"></label><label class="field">Actief profiel<select name="profile-${i}">${opts(choices, w?.profile || 'nacht-veilig')}</select></label></div>`;
+  }).join('');
+  modal(item ? 'Tijdschema bewerken' : 'Tijdschema toevoegen',
+    `<input type="hidden" name="id" value="${esc(s.id)}"><label class="field">Naam<input name="name" required maxlength="48" value="${esc(s.name)}" placeholder="Bijv. Thuis"></label><label class="field">Buiten de ingestelde tijdvakken<select name="defaultProfile">${opts(choices, s.defaultProfile || 'standard')}</select></label><label class="toggleLine"><span>Tijdschema actief<small>Zet het schema pas aan wanneer je de tijden en bronnen hebt gecontroleerd.</small></span><input type="checkbox" name="enabled"${checked(s.enabled)}></label>${notice('Een actief schema schakelt de gekozen profielcategorieën in voor toegewezen apparaten en/of het netwerk. Nachtprofielbronnen kunnen adult-, gok-, sociale-netwerk- en piraterijdomeinen blokkeren. De meegeleverde bronnen zijn vooraf toegevoegd, maar staan niet standaard permanent aan. Controleer de categorieën en mogelijke fout-positieven voordat je dit inschakelt.', 'warn')}<div class="stack"><b>Per dag één tijdvak</b>${rows}<small>Een eindtijd vóór de starttijd loopt door tot de volgende dag. Begin- en eindtijd zijn lokale tijd in Europe/Amsterdam. Lege dagen gebruiken het standaardprofiel.</small></div>`,
+    'Schema opslaan', async (x) => {
+      const windows = weekDays.flatMap((_, day) => x[`active-${day}`] === 'on' ? [{ day, start: x[`start-${day}`], end: x[`end-${day}`], profile: x[`profile-${day}`] }] : []);
+      await request('policy-schedule', { id: x.id, name: x.name, enabled: x.enabled === 'on', defaultProfile: x.defaultProfile, windows });
+      dialog.close(); toast('Tijdschema opgeslagen.'); await load();
+    });
 }
 function records() {
   const rows = S.config.records.map(
@@ -873,6 +950,31 @@ async function accountPanel() {
   </section>`;
   return twoFactor + manager;
 }
+function maintenancePanel() {
+  const b = S.backup || {};
+  const gh = githubState;
+  const checkText = !gh
+    ? 'Nog niet gecontroleerd.'
+    : gh.disabled
+      ? 'Uitgeschakeld in de demo.'
+      : `Gecontroleerd ${stamp(gh.checkedAt)} · GitHub main ${gh.commit ? esc(gh.commit) : ''}${gh.commitDate ? ` · ${esc(new Date(gh.commitDate).toLocaleString('nl-NL'))}` : ''}${gh.githubVersion ? ` · versie ${esc(gh.githubVersion)}` : ''}${gh.updateAvailable ? gh.commitComparable ? ' · GitHub-main bevat een andere commit' : ' · nieuwere versie gevonden' : gh.commitComparable ? ' · dezelfde commit' : gh.installedCommit === 'unknown' ? ' · build-commit onbekend; alleen versietekst vergeleken' : gh.versionRecognized ? ' · geen nieuwere versietekst gevonden' : ' · versie niet herkend; direct bijwerken blijft mogelijk'}`;
+  const controls = S.demo
+    ? notice('Updatecontrole en bijwerken zijn uitgeschakeld in deze demo.')
+    : S.user.role === 'admin'
+      ? `<div class="actions">${btn('github-check', 'refresh-cw', 'Controleer GitHub')}${btn('github-update', 'download', 'Nu via GitHub bijwerken', 'primary')}</div>`
+      : notice('Alleen een beheerder kan GitHub controleren of bijwerken.');
+  return `<section class="panel pad stack">${titleRow('Systeemstatus & herstel', chip('v' + esc(S.version), 'blue'), 'server')}
+    <div class="three">${mini('server', 'blue', 'Geïnstalleerde versie', 'v' + esc(S.version))}${mini('github', 'violet', 'GitHub-controle', gh?.updateAvailable ? 'Update beschikbaar' : gh ? 'Controle uitgevoerd' : 'Nog niet gecontroleerd')}${mini('hard-drive', 'green', 'Configuratieback-up', b.lastCreated ? stamp(b.lastCreated) : 'Nog niet gemaakt')}</div>
+    <p class="smaller" id="githubStatus">${checkText}</p>
+    ${controls}
+    <small>De controle vergelijkt het build-commit (als dat is vastgelegd) en de versietekst in GitHub main. De knop “Nu via GitHub bijwerken” installeert altijd de nieuwste broncode van main, ook als de versie onbekend is of de controle geen update aanwijst. Als GitHub main achterloopt op deze installatie kan dit een downgrade zijn: maak eerst een back-up en controleer de commit. De update voert de GitHub-installer als root uit, herstart HelderDNS en bewaart de configuratie. DNS kan tijdelijk onderbroken zijn; bij een mislukte upgrade probeert de installer de vorige binary terug te zetten.</small>
+    <div class="divider"></div>${titleRow('Back-upstatus', '', 'hard-drive')}
+    <p>Laatste back-up gegenereerd: <b>${b.lastCreated ? stamp(b.lastCreated) : 'nog niet'}</b>. Laatste configuratieherstel: <b>${b.lastRestored ? stamp(b.lastRestored) : 'nog niet'}</b>.</p>
+    <small>Deze status registreert het aanmaken op deze installatie; HelderDNS kan niet controleren of je het gedownloade bestand veilig buiten de LXC hebt bewaard. Maak vóór een update een versleutelde configuratieback-up en bewaar het wachtwoord apart.</small>
+    <ol class="smaller"><li><b>Herstel op dezelfde installatie:</b> open Instellingen → Beheer → Configuratie herstellen, kies het <code>.helderdns-backup</code>-bestand en voer het backupwachtwoord in. Dit vervangt de DNS-configuratie en regels; accounts, DNS-logboek en certificaten worden niet vervangen.</li><li><b>Herstel na een kapotte update:</b> gebruik in de LXC <code>journalctl -u helderdns-update.service</code> en <code>journalctl -u helderdns -n 50</code>. De updater probeert de vorige binary terug te zetten; start zo nodig met <code>systemctl restart helderdns</code>.</li><li><b>Volledig systeemherstel:</b> herstel de volledige Proxmox-LXC-back-up. De configuratie-export bevat geen accounts, DNS-historie of TLS-certificaten.</li></ol>
+    <div class="actions">${navLink('instellingen', 'Back-up maken of configuratie herstellen')}</div>
+  </section>`;
+}
 async function settings() {
   const cfg = S.config.settings;
   const auth = await accountPanel();
@@ -883,24 +985,30 @@ async function settings() {
   const dns = `<form id="settings" class="panel pad stack">${titleRow('DNS en filtering', '', 'globe')}
     <label class="field">Upstream DNS-server<select id="upstream" name="upstream">${opts(providers, cfg.upstream)}</select><small>DNS-over-TLS versleutelt de verbinding met de gekozen provider. Daarvoor moet TCP-poort 853 naar buiten open zijn.</small></label>
     <label class="field" id="customField" ${cfg.upstream === 'custom' ? '' : 'hidden'}>IP-adres van de DNS-server<input name="custom" placeholder="192.168.178.2" value="${esc(cfg.custom)}" ${cfg.upstream === 'custom' ? 'required' : ''}><small>Gebruik geen adres dat weer naar HelderDNS doorstuurt.</small></label>
-    <label class="field">Antwoord bij blokkade<select id="response" name="response">${opts({ nxdomain: 'NXDOMAIN · domein bestaat niet', zero: 'Nuladres · 0.0.0.0 of ::', portal: 'HelderDNS-blokkeerpagina · HTTP' }, cfg.response)}</select><small>De blokkeerpagina werkt voor gewone HTTP. Bij HTTPS toont de browser een verbindings- of certificaatfout; HelderDNS ontsleutelt geen HTTPS.</small></label>
+    <label class="field">Antwoord bij blokkade<select id="response" name="response">${opts({ nxdomain: 'NXDOMAIN · domein bestaat niet', zero: 'Nuladres · 0.0.0.0 of ::', portal: 'HelderDNS-blokkeerpagina · HTTP' }, cfg.response)}</select><small>Standaard is alleen de HTTP-blokkeerpagina actief. Optioneel kun je hieronder HTTPS-TLS-terminatie voor uitsluitend geblokkeerde hosts inschakelen; dit vereist expliciete clienttrust voor de HelderDNS-root-CA.</small></label>
     <div id="portalFields" class="stack" ${cfg.response === 'portal' ? '' : 'hidden'}>
       ${notice(`De pagina luistert op TCP-poort 80. Blokkeer-IP: <b>${esc(S.portalIP || 'geen IPv4-adres gevonden')}</b>. Sta TCP 80 vanaf je LAN toe. DNS kan alleen naar een lokaal IP verwijzen; HTTPS-sites kunnen hun eigen pagina niet door deze HTTP-melding vervangen.`)}
       <label class="field">Koptekst<input name="portalTitle" maxlength="120" value="${esc(cfg.portalTitle)}" placeholder="Sorry: Je hebt geen toestemming om deze website te bezoeken."></label>
-      <label class="field">Bericht<textarea name="portalMessage" maxlength="600" rows="3" placeholder="De website is geblokkeerd.">${esc(cfg.portalMessage)}</textarea><small>Platte tekst; HTML wordt veilig als tekst weergegeven.</small></label>
-      <label class="checkboxLine"><input name="portalShowReason" type="checkbox"${checked(cfg.portalShowReason)}> Toon de blokkeerreden (regel of lijst)</label>
+      <label class="field">Bericht en HTML-fragment<textarea name="portalMessage" maxlength="4000" rows="8" placeholder="De website is geblokkeerd.">${esc(cfg.portalMessage)}</textarea><small>Je kunt gewone tekst of basis-HTML gebruiken, zoals &lt;h2&gt;, &lt;p&gt;, &lt;div&gt;, &lt;strong&gt; en inline stijlen voor kleur, achtergrond, kader, afronding en padding. Scripts, formulieren, afbeeldingen en externe CSS worden verwijderd. HTML wordt opgeschoond voordat het wordt getoond.</small></label>
+      <label class="checkboxLine"><input name="portalShowReason" type="checkbox"${checked(cfg.portalShowReason)}> Toon de blokkeerreden (regel of lijst)</label><small>De bron van blokkades uit de HaGeZi Fake-domeinenlijst wordt altijd vermeld, zodat duidelijk is waarom zo'n domein is geblokkeerd.</small>
+      <label class="checkboxLine"><input id="httpsPortal" name="httpsPortal" type="checkbox"${checked(cfg.httpsPortal)} ${cfg.response === 'portal' ? '' : 'disabled'}> Toon de HelderDNS-blokkeerpagina ook voor HTTPS (TLS-inspectie)</label>
+      <div id="blockCAInfo" class="stack" ${cfg.httpsPortal ? '' : 'hidden'}>${notice('Dit is optionele TLS-terminatie voor alleen geblokkeerde hosts. Installeer en vertrouw de lokale HelderDNS-root-CA handmatig op ieder beheerd apparaat. De CA kan technisch certificaten voor andere hostnamen ondertekenen; bescherm de LXC-backup en CA-sleutel. Apps met certificate pinning kunnen weigeren. De listener start of stopt na een herstart van HelderDNS.')}
+        ${S.blockCAFingerprint ? `<p class="smaller">SHA-256 root-CA: <code class="break">${esc(S.blockCAFingerprint)}</code></p><a class="btn" href="/api/block-ca.crt" download>Root-CA-certificaat downloaden</a>` : '<p class="smaller">Sla deze instelling op om de CA aan te maken en de vingerafdruk te tonen.</p>'}
+        <small>Vergelijk de vingerafdruk met <code>helderdns block-ca-fingerprint</code> in de LXC voordat je de CA vertrouwt. Download bevat alleen het publieke certificaat, nooit de private sleutel.</small>
+      </div>
     </div>
     <label class="toggleLine"><span>DNS-cache<small>Bewaar geldige antwoorden tijdelijk in het geheugen.</small></span><input name="cache" class="switch" type="checkbox"${checked(cfg.cache)}></label>
     <div class="divider"></div>${titleRow('Privacy', '', 'lock-keyhole')}
     <label class="field">DNS-logboek bewaren<select name="days">${opts({ 0: 'Uit · alle verzoeken wissen', 1: '1 dag', 3: '3 dagen', 7: '7 dagen', 14: '14 dagen', 30: '30 dagen' }, String(cfg.days))}</select><small>Maximaal circa 500.000 verzoeken. Bij een kortere termijn worden oudere vermeldingen ook nu gewist. Zonder logboek zijn er geen statistieken.</small></label>
     <button type="submit" class="btn primary">${ic('save', 16)}Instellingen opslaan</button></form>`;
-  const tools = `<section class="panel pad stack">${titleRow('Beheer', '', 'settings-2')}<div class="actions">${btn('cache', 'rotate-ccw', 'Cache legen')}${btn('clear', 'trash-2', 'Logboek wissen', 'danger')}</div><div class="divider"></div>
+  const backup = S.demo ? '' : `<div class="stack"><div class="actions">${btn('backup-export', 'download', 'Versleutelde configuratieback-up')}${btn('backup-pick', 'upload', 'Configuratie herstellen')}</div><input id="backupFile" type="file" accept=".helderdns-backup,text/plain" hidden><small>Omvat DNS-instellingen, regels, lokale records, apparaatprofielen, beleidsprofielen, tijdschema’s en lijstconfiguratie. Het bestand is met een eigen wachtwoord versleuteld. DNS-logboek, accounts en TLS-certificaten en de private HTTPS-blokkeer-CA-sleutel zijn geen onderdeel van deze configuratieback-up; bij herstel op een andere LXC moet je diens CA op clients vertrouwen. Lokale logboeken blijven staan (onder de herstelde bewaartermijn) en blokkeellijsten worden opnieuw opgehaald.</small></div>`;
+  const tools = `<section class="panel pad stack">${titleRow('Beheer', '', 'settings-2')}<div class="actions">${btn('cache', 'rotate-ccw', 'Cache legen')}${btn('clear', 'trash-2', 'Logboek wissen', 'danger')}</div><div class="divider"></div>${backup}
     ${S.demo ? notice('Voorbeeldomgeving zonder DNS-dienst of echte accounts. Wijzigingen zijn tijdelijk. Gebruik geen privégegevens.') : ''}
     <p>Op de MikroTik: geef bij <b>IP → DHCP Server → Networks</b> het vaste IP-adres van HelderDNS op als enige DNS-server voor de clients. Zie <b>installatie.md</b> voor IPv6, updates en herstel.</p></section>`;
   return `<div class="optionsGrid">${dns}<div class="stack">${info}${tools}${auth}</div></div>`;
 }
 async function renderPage() {
-  if (['domeinen', 'logboek', 'veiligheid'].includes(page) && !reportsTab()) {
+  if (['domeinen', 'logboek', 'veiligheid', 'beleid'].includes(page) && !reportsTab()) {
     const devices = await get('groups', { by: 'client' });
     clientChoices = devices.rows.map((x) => x.key);
   }
@@ -917,6 +1025,7 @@ async function renderPage() {
             )
           : '';
       return (
+        maintenancePanel() +
         first +
         metrics(a) +
         `<div class="charts">${chart(a)}${donut(a.summary)}</div><div class="half">${ranking(a.domains, false)}${ranking(a.devices, true)}</div>` +
@@ -933,6 +1042,8 @@ async function renderPage() {
       return safety();
     case 'regels':
       return rules();
+    case 'beleid':
+      return policyPage();
     case 'lijsten':
       return lists();
     case 'lokaal':
@@ -1089,7 +1200,7 @@ function clientDialog(ip = '') {
   modal(
     ip ? 'Apparaat bewerken' : 'Apparaat benoemen',
     ipField(ip, !!ip, true) +
-      `<label class="field">Weergavenaam<input name="name" maxlength="64" placeholder="Bijv. Laptop woonkamer" value="${esc(cl.name)}"></label><label class="field">Type<select name="kind">${opts(kinds, cl.kind || 'monitor')}</select></label><label class="toggleLine"><span>Uitzonderen van filtering<small>Hiermee schakel je blokkades voor dit IP-adres uit, ook veiligheidslijsten. DNS-logging volgt de algemene instelling.</small></span><input type="checkbox" class="switch" name="bypass" ${checked(cl.bypass)}></label>` +
+      `<label class="field">Weergavenaam<input name="name" maxlength="64" placeholder="Bijv. Laptop woonkamer" value="${esc(cl.name)}"></label><label class="field">Type<select name="kind">${opts(kinds, cl.kind || 'monitor')}</select></label><label class="field">Beleidsschema<select name="scheduleId"><option value="">Standaardschema voor het netwerk</option>${(S.config.schedules || []).map((s) => `<option value="${esc(s.id)}"${selected(cl.scheduleId === s.id)}>${esc(s.name)}</option>`).join('')}</select><small>Wijs hetzelfde schema toe aan meerdere apparaten om ze samen te beheren. Koppel bij voorkeur een vaste DHCP-reservering.</small></label><label class="toggleLine"><span>Uitzonderen van filtering<small>Hiermee schakel je blokkades voor dit IP-adres uit, ook veiligheidslijsten en profielcategorieën. DNS-logging volgt de algemene instelling.</small></span><input type="checkbox" class="switch" name="bypass" ${checked(cl.bypass)}></label>` +
       notice(
         'Koppel dit IP-adres op je router aan een vaste DHCP-lease. Anders kan de regel op een ander apparaat terechtkomen.'
       ),
@@ -1097,7 +1208,7 @@ function clientDialog(ip = '') {
     (x) =>
       commit(
         'client',
-        { ip: x.client, name: x.name, kind: x.kind, bypass: !!x.bypass },
+        { ip: x.client, name: x.name, kind: x.kind, bypass: !!x.bypass, scheduleId: x.scheduleId || '' },
         'Apparaatprofiel opgeslagen.'
       )
   );
@@ -1106,6 +1217,7 @@ function clientDialog(ip = '') {
       const cl = profile(e.target.value);
       $('input[name=name]', dialog).value = cl.name || '';
       $('select[name=kind]', dialog).value = cl.kind || 'monitor';
+      $('select[name=scheduleId]', dialog).value = cl.scheduleId || '';
       $('input[name=bypass]', dialog).checked = !!cl.bypass;
     };
 }
@@ -1148,9 +1260,9 @@ function addListDialog() {
   }
   modal(
     'Blokkeerlijst toevoegen',
-    `<label class="field">Naam<input name="name" required maxlength="64" placeholder="Bijv. Tracking"></label><label class="field">Directe HTTPS-link<input name="url" required type="url" placeholder="https://voorbeeld.nl/hosts.txt" maxlength="1024" spellcheck="false"><small>Openbaar tekstbestand. Geen sleutels of inloggegevens in de link. Maximaal 24 MiB.</small></label><label class="field">Categorie<select name="kind">${opts({ general: 'Algemeen', security: 'Veiligheid' }, 'general')}</select><small>Gebruik Veiligheid alleen voor een betrouwbare phishing- of malwarelijst.</small></label>`,
+    `<label class="field">Naam<input name="name" required maxlength="64" placeholder="Bijv. Extra phishinglijst"></label><label class="field">Directe HTTPS-link<input name="url" required type="url" placeholder="https://voorbeeld.nl/hosts.txt" maxlength="1024" spellcheck="false"><small>Openbaar tekstbestand. Geen sleutels of inloggegevens in de link. Maximaal 24 MiB.</small></label><label class="field">Categorie<select name="category">${opts({ general: 'Algemene lijst', security: 'Veiligheid · algemeen', threat: 'Dreigingsinformatie', adult: 'Volwassen inhoud', gambling: 'Gokken', social: 'Sociale netwerken', piracy: 'Piraterij en illegale streaming' }, 'general')}</select><small>De categorie kan via een beleidsprofiel alleen op ingestelde tijden actief zijn.</small></label><label class="field">Markering<select name="kind">${opts({ general: 'Algemene blokkade', security: 'Veiligheidsmelding in dashboard' }, 'general')}</select><small>Kies Veiligheidsmelding alleen voor een bron over phishing/malware. Dit label verandert niets aan de blocklistmatching.</small></label><label class="checkboxLine"><input type="checkbox" name="enabled" checked> Altijd actief, ook buiten een tijdschema</label><small>Als je dit uitzet, wordt de feed alleen gebruikt door een actief profiel dat de gekozen categorie bevat.</small>`,
     'Toevoegen',
-    (x) => commit('list', x, 'Lijst toegevoegd. De download start op de achtergrond.')
+    (x) => commit('list', { ...x, enabled: x.enabled === 'on' }, 'Lijst toegevoegd. De download start op de achtergrond.')
   );
 }
 function passwordDialog() {
@@ -1251,7 +1363,9 @@ function settingsSubmit(form) {
   x.days = Number(x.days);
   x.cache = !!x.cache;
   x.portalShowReason = !!x.portalShowReason;
-  const save = () => commit('settings', x, 'Instellingen opgeslagen.');
+  x.httpsPortal = !!x.httpsPortal;
+  const httpsRestartNeeded = x.httpsPortal !== !!S.httpsPortalListening;
+  const save = () => commit('settings', x, httpsRestartNeeded ? 'Instellingen opgeslagen. Herstart HelderDNS om de HTTPS-listener te starten of te stoppen.' : 'Instellingen opgeslagen.');
   if (x.days < S.config.settings.days) {
     confirmAction(
       'Bewaartermijn verkorten',
@@ -1416,6 +1530,23 @@ document.addEventListener('click', async (e) => {
       case 'edit-client':
         clientDialog(key);
         break;
+      case 'add-policy-profile':
+        policyProfileDialog();
+        break;
+      case 'edit-policy-profile':
+        policyProfileDialog(S.config.policyProfiles.find((x) => x.id === key));
+        break;
+      case 'add-policy-schedule':
+        policyScheduleDialog();
+        break;
+      case 'edit-policy-schedule':
+        policyScheduleDialog(S.config.schedules.find((x) => x.id === key));
+        break;
+      case 'save-default-schedule':
+        await request('policy-default', { id: $('#defaultPolicySchedule').value });
+        toast('Standaardschema opgeslagen.');
+        await load();
+        break;
       case 'delete':
         confirmAction(
           'Verwijderen?',
@@ -1427,12 +1558,46 @@ document.addEventListener('click', async (e) => {
       case 'add-list':
         addListDialog();
         break;
+      case 'github-check':
+        githubState = await get('github-check');
+        await load();
+        toast(githubState.updateAvailable ? `Nieuwere GitHub-versie ${githubState.githubVersion} gevonden.` : 'GitHub-controle afgerond.');
+        break;
+      case 'github-update':
+        if (S.demo) { toast('Bijwerken is uitgeschakeld in de demo.', true); break; }
+        button.disabled = true;
+        await request('update', {});
+        toast('Bijwerken vanaf GitHub main gestart. De dienst kan kort opnieuw starten.');
+        break;
       case 'update-lists':
         if (S.demo) toast('De demo gebruikt vaste voorbeeldlijsten.');
         else await commit('refresh', {}, 'Bijwerken aangevraagd.');
         break;
       case 'pick-report':
         $('#report').click();
+        break;
+      case 'backup-export':
+        modal(
+          'Versleutelde backup maken',
+          '<p>Stel een uniek wachtwoord in van minimaal 12 tekens. Zonder dit wachtwoord is het bestand niet te herstellen. Bewaar backup en wachtwoord apart.</p><label class="field">Backupwachtwoord<input type="password" name="password" minlength="12" maxlength="128" autocomplete="new-password" required></label><label class="field">Herhaal wachtwoord<input type="password" name="confirm" minlength="12" maxlength="128" autocomplete="new-password" required></label>',
+          'Backup downloaden',
+          async (x) => {
+            if (x.password !== x.confirm) throw Error('De wachtwoorden komen niet overeen.');
+            const result = await request('backup/export', { password: x.password });
+            const blob = new Blob([result.backup + '\\n'], { type: 'application/octet-stream' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `helderdns-config-${new Date().toISOString().slice(0, 10)}.helderdns-backup`;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            dialog.close();
+            toast('Versleutelde configuratieback-up gedownload.');
+          }
+        );
+        break;
+      case 'backup-pick':
+        $('#backupFile').click();
         break;
       case 'wipe-report':
         report = null;
@@ -1510,7 +1675,11 @@ document.addEventListener('change', async (e) => {
       $('#customField').hidden = el.value !== 'custom';
       $('input[name=custom]').required = el.value === 'custom';
     }
-    if (el.id === 'response') $('#portalFields').hidden = el.value !== 'portal';
+    if (el.id === 'response') {
+      $('#portalFields').hidden = el.value !== 'portal';
+      $('input[name="httpsPortal"]').disabled = el.value !== 'portal';
+    }
+    if (el.id === 'httpsPortal') $('#blockCAInfo').hidden = !el.checked;
     if (el.hasAttribute('data-account-role')) {
       el.disabled = true;
       try {
@@ -1538,6 +1707,25 @@ document.addEventListener('change', async (e) => {
     if (el.id === 'report') {
       await readReport(el.files[0]);
       el.value = '';
+    }
+    if (el.id === 'backupFile' && el.files?.[0]) {
+      const file = el.files[0];
+      el.value = '';
+      if (file.size > 4 * 1024 * 1024) throw Error('Dit backupbestand is te groot.');
+      const backupText = await file.text();
+      modal(
+        'Configuratie herstellen?',
+        '<p><b>Dit vervangt de huidige DNS-instellingen, regels, lokale records, apparaatprofielen, beleidsprofielen, tijdschema’s en blokkeerlijstconfiguratie.</b> Bestaande DNS-logboeken, gebruikersaccounts en TLS-certificaten/CA-sleutel worden niet uit de backup gehaald of vervangen; bewaartermijninstellingen uit de backup gelden wel. Lijstinhoud wordt na herstel opnieuw gedownload. Als HTTPS-blokkade in de backup aanstaat, vertrouw dan de CA van deze server alleen na controle van de vingerafdruk en herstart HelderDNS wanneer daarom wordt gevraagd.</p>' +
+          '<label class="field">Backupwachtwoord<input type="password" name="password" minlength="12" maxlength="128" autocomplete="current-password" required></label>',
+        'Herstellen',
+        async (x) => {
+          const result = await request('backup/import', { backup: backupText, password: x.password });
+          dialog.close();
+          toast('Configuratie hersteld; blokkeerlijsten worden opnieuw opgehaald.' + (result.httpsRestartRequired ? ' Herstart HelderDNS om de HTTPS-listener te starten of te stoppen.' : ''));
+          await load();
+        },
+        'danger'
+      );
     }
   } catch (err) {
     toast(err.message, true);

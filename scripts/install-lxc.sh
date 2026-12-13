@@ -47,7 +47,7 @@ main() {
     say 'Installeer de Debian-pakketten in de LXC.'
     apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update || die 'apt-get update is mislukt. Controleer DNS, default route, firewall en tijd in de LXC.'
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-        ca-certificates curl openssl iproute2 util-linux passwd golang-go gcc libc6-dev libsqlite3-dev pkg-config
+        ca-certificates curl openssl iproute2 util-linux passwd golang-go gcc libc6-dev libsqlite3-dev pkg-config polkitd
     if systemctl is-active --quiet helderdns.service; then RUNNING=1; fi
     if ((RUNNING==0)); then
         local used
@@ -62,12 +62,18 @@ main() {
     install -d -m 0755 /usr/local/bin /etc/default
     BUILD=$(mktemp -d /var/tmp/hd-build.XXXXXXXX)
     BACKUP=$(mktemp -d /var/tmp/hd-stage.XXXXXXXX)
+    if [[ ! ${HD_BUILD_COMMIT:-} =~ ^[0-9a-f]{40}$ ]]; then
+        HD_BUILD_COMMIT=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 \
+            "https://api.github.com/repos/charlesderidder/helderdns/commits/${HD_REF:-main}" 2>/dev/null | grep -Eo '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' | head -n1 | sed -E 's/.*"([0-9a-f]{40})"/\1/' || true)
+    fi
+    [[ ${HD_BUILD_COMMIT:-} =~ ^[0-9a-f]{40}$ ]] || HD_BUILD_COMMIT=unknown
+    local ldflags="-s -w -X main.buildCommit=$HD_BUILD_COMMIT"
     say 'Compileer de vastgelegde Go-versies zonder rootrechten. Dit kan enkele minuten duren.'
     cp -R "$DIR"/go.mod "$DIR"/go.sum "$DIR"/*.go "$DIR"/web "$DIR"/extensie "$BUILD/"
     chown -R nobody:nogroup "$BUILD"
     (cd "$BUILD" && runuser -u nobody -- env -i HOME="$BUILD" PATH=/usr/bin:/bin GOTOOLCHAIN=local \
         GOPROXY=https://proxy.golang.org GOFLAGS=-modcacherw CGO_ENABLED=1 GOMAXPROCS=2 GOMEMLIMIT=750MiB \
-        bash -ec 'go build -buildvcs=false -mod=readonly -trimpath -tags libsqlite3 -ldflags="-s -w" -o ./helderdns . && go mod verify')
+        bash -ec 'go build -buildvcs=false -mod=readonly -trimpath -tags libsqlite3 -ldflags="$ldflags" -o ./helderdns . && go mod verify')
     cmp -s "$DIR/go.sum" "$BUILD/go.sum" || die 'Go-controlebestand onverwacht veranderd.'
     if [[ ! -e $ENVFILE ]]; then
         {
@@ -95,8 +101,12 @@ main() {
     done
     if ((ok==0)); then cat "$BACKUP/check" >&2; die 'De lokale zelftest is mislukt.'; fi
     SWITCH=0
-    install -o root -g root -m 0755 "$DIR/scripts/helderdns-update" /usr/local/bin/helderdns-update
-    install -o root -g root -m 0755 "$DIR/scripts/helderdns-menu-lxc" /usr/local/bin/helderdns-menu
+	install -o root -g root -m 0755 "$DIR/scripts/helderdns-update" /usr/local/bin/helderdns-update
+	install -d -m 0755 /etc/polkit-1/rules.d
+	install -o root -g root -m 0644 "$DIR/scripts/49-helderdns-update.rules" /etc/polkit-1/rules.d/49-helderdns-update.rules
+	install -o root -g root -m 0644 "$DIR/scripts/helderdns-update.service" /etc/systemd/system/helderdns-update.service
+	systemctl daemon-reload
+	install -o root -g root -m 0755 "$DIR/scripts/helderdns-menu-lxc" /usr/local/bin/helderdns-menu
     if [[ -e /usr/local/bin/update ]] && ! grep -Fq 'Interactive maintenance menu for HelderDNS' /usr/local/bin/update; then
         menu_alias=0
     elif command -v update >/dev/null && [[ $(command -v update) != /usr/local/bin/update ]]; then

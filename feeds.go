@@ -155,7 +155,13 @@ func (s *store) addFeed(f Feed) error {
 	f.Name = strings.TrimSpace(f.Name)
 	f.URL = strings.TrimSpace(f.URL)
 	if !cleanText(f.Name, 64) || (f.Kind != "general" && f.Kind != "security") {
-		return errors.New("ongeldige naam of categorie")
+		return errors.New("ongeldige naam of type lijst")
+	}
+	if f.Category == "" {
+		f.Category = f.Kind
+	}
+	if _, ok := policyCategories[f.Category]; !ok {
+		return errors.New("kies een geldige categorie")
 	}
 	if err := validateFeedURL(f.URL); err != nil {
 		return err
@@ -169,7 +175,7 @@ func (s *store) addFeed(f Feed) error {
 				return errors.New("deze lijst is al toegevoegd")
 			}
 		}
-		c.Lists = append(c.Lists, Feed{ID: rand.Text(), Name: f.Name, URL: f.URL, Kind: f.Kind, Enabled: true})
+		c.Lists = append(c.Lists, Feed{ID: rand.Text(), Name: f.Name, URL: f.URL, Kind: f.Kind, Category: f.Category, Enabled: f.Enabled})
 		return nil
 	})
 }
@@ -228,8 +234,10 @@ func (a *app) feedLoop(ctx context.Context) {
 	force := false
 	for {
 		a.busy.Store(true)
-		for _, l := range a.cfg.cur.Load().Lists {
-			if !l.Enabled || (!force && time.Since(time.Unix(l.Updated, 0)) < 24*time.Hour) {
+		config := a.cfg.cur.Load().Config
+		activeCategories := config.activeCategories()
+		for _, l := range config.Lists {
+			if (!l.Enabled && !activeCategories[l.Category]) || (!force && time.Since(time.Unix(l.Updated, 0)) < 24*time.Hour) {
 				continue
 			}
 			data, n, err := download(ctx, l.URL)

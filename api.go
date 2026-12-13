@@ -26,16 +26,22 @@ import (
 var files embed.FS
 
 type app struct {
-	cfg     *store
-	hist    *history
-	dns     *resolver
-	auth    *auth
-	admin   acl
-	demo    bool
-	start   time.Time
-	refresh chan struct{}
-	busy    atomic.Bool
-	mutate  sync.Mutex
+	cfg             *store
+	hist            *history
+	dns             *resolver
+	blockCAMu       sync.RWMutex
+	blockCA         *blockCA
+	blockTLSActive  atomic.Bool
+	blockTLSLimiter *limiter
+	auth            *auth
+	admin           acl
+	demo            bool
+	start           time.Time
+	refresh         chan struct{}
+	busy            atomic.Bool
+	updating        atomic.Bool
+	mutate          sync.Mutex
+	maintenanceMu   sync.Mutex
 }
 
 func jsonOut(w http.ResponseWriter, code int, data any) {
@@ -111,7 +117,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "ongeldige herkomst")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 16384)
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 		if path == "/api/login" && !a.demo {
 			a.login(w, r)
 			return
@@ -145,6 +151,45 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.scanNetworkAPI(w, r)
 			return
 		}
+	}
+	if r.Method == "GET" && r.URL.Path == "/api/block-ca.crt" {
+		if a.demo || role != "admin" {
+			fail(w, 403, "alleen een beheerder kan de HTTPS-blokkeer-CA downloaden")
+			return
+		}
+		ca := a.getBlockCA()
+		if ca == nil {
+			fail(w, 404, "HTTPS-blokkeer-CA is nog niet aangemaakt; schakel de HTTPS-blokkeerpagina eerst in")
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-pem-file")
+		w.Header().Set("Content-Disposition", `attachment; filename="helderdns-block-ca.crt"`)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(ca.pemBytes())
+		return
+	}
+	if r.Method == "POST" && (r.URL.Path == "/api/backup/export" || r.URL.Path == "/api/backup/import") {
+		if a.demo {
+			fail(w, 403, "backup is alleen beschikbaar in een eigen HelderDNS-installatie")
+			return
+		}
+		if role != "admin" {
+			fail(w, 403, "alleen een beheerder kan een configuratieback-up maken of herstellen")
+			return
+		}
+		a.mutate.Lock()
+		defer a.mutate.Unlock()
+		if !a.auth.session(r) {
+			fail(w, 401, "log in om verder te gaan")
+			return
+		}
+		if r.URL.Path == "/api/backup/export" {
+			a.exportBackupAPI(w, r)
+		} else {
+			a.restoreBackupAPI(w, r)
+		}
+		return
 	}
 	if r.Method == "GET" {
 		a.readAPI(w, r)
@@ -206,6 +251,78 @@ func (a *app) scanNetworkAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, 200, map[string]any{"scanned": scanned, "responded": len(devices), "devices": devices})
 }
+func (a *app) exportBackupAPI(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Password string `json:"password"`
+	}
+	if decode(r, &input) != nil {
+		fail(w, 400, "ongeldige invoer")
+		return
+	}
+	backup, err := makeConfigBackup(a.cfg.cur.Load().Config, input.Password)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	if err := a.recordBackup(false); err != nil {
+		log.Printf("back-upstatus opslaan: %v", err)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	jsonOut(w, 200, map[string]string{"backup": backup})
+}
+
+func (a *app) restoreBackupAPI(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Password string `json:"password"`
+		Backup   string `json:"backup"`
+	}
+	if decode(r, &input) != nil {
+		fail(w, 400, "ongeldige invoer")
+		return
+	}
+	config, err := openConfigBackup(input.Backup, input.Password)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	if config.Settings.Response == "portal" && a.dns.portalIP == nil {
+		fail(w, 400, "de herstelde configuratie vraagt om de HTTP-blokkeerpagina, maar deze installatie heeft geen lokaal IPv4-adres")
+		return
+	}
+	if config.Settings.HTTPSPortal && !a.blockTLSActive.Load() {
+		if caErr := probeBlockHTTPSAddr(); caErr != nil {
+			fail(w, 400, caErr.Error())
+			return
+		}
+	}
+	if config.Settings.HTTPSPortal && a.getBlockCA() == nil {
+		ca, caErr := ensureBlockCA(a.cfg.dir)
+		if caErr != nil {
+			fail(w, 400, "HTTPS-blokkeer-CA kan niet worden ingesteld: "+caErr.Error())
+			return
+		}
+		a.setBlockCA(ca)
+	}
+	oldDays := a.hist.days.Load()
+	if err = a.cfg.update(true, func(c *Config) error { *c = config; return nil }); err != nil {
+		fail(w, 400, "configuratie kan niet worden hersteld: "+err.Error())
+		return
+	}
+	a.dns.cache.clear()
+	a.hist.days.Store(int32(config.Settings.Days))
+	if oldDays != int32(config.Settings.Days) {
+		if cleanupErr := a.hist.cleanup(false); cleanupErr != nil {
+			log.Printf("DNS-historie na configuratieherstel: %v", cleanupErr)
+		}
+	}
+	a.requestRefresh()
+	if err := a.recordBackup(true); err != nil {
+		log.Printf("herstelstatus opslaan: %v", err)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	jsonOut(w, 200, map[string]any{"ok": true, "listsRefreshing": true, "httpsRestartRequired": config.Settings.HTTPSPortal != a.blockTLSActive.Load()})
+}
+
 func (a *app) createUserAPI(w http.ResponseWriter, r *http.Request) {
 	a.mutate.Lock()
 	defer a.mutate.Unlock()
@@ -288,7 +405,11 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 			info, ok := a.auth.accountInfo(user)
 			mfa = ok && info.TOTPEnabled
 		}
-		data = map[string]any{"config": p.Config, "version": version, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": a.busy.Load() || len(a.refresh) > 0, "names": len(p.byName), "ips": ips, "portalIP": portalIP, "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
+		caFingerprint := ""
+		if ca := a.getBlockCA(); ca != nil {
+			caFingerprint = ca.fingerprint()
+		}
+		data = map[string]any{"config": p.Config, "version": version, "buildCommit": buildCommit, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": a.busy.Load() || a.updating.Load() || len(a.refresh) > 0, "names": len(p.byName), "ips": ips, "portalIP": portalIP, "blockCAFingerprint": caFingerprint, "httpsPortalListening": a.blockTLSActive.Load(), "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "backup": a.backupStatus(), "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
 	case "/api/users":
 		if a.demo {
 			data = []accountSummary{}
@@ -297,6 +418,12 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/discovery":
 		data = map[string]any{"devices": a.dns.discovery.list(), "lan": env("HD_LAN", privateLAN)}
+	case "/api/github-check":
+		if a.demo {
+			data = map[string]any{"disabled": true, "currentVersion": version}
+		} else {
+			data, err = a.checkGitHub(ctx)
+		}
 	case "/api/stats":
 		data, err = a.hist.stats(ctx, f)
 	case "/api/groups":
@@ -355,6 +482,14 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 	switch r.URL.Path {
 	case "/api/logout":
 		a.auth.signOut(w, r)
+	case "/api/update":
+		if a.busy.Load() || !a.updating.CompareAndSwap(false, true) {
+			return errors.New("er loopt al een update of lijstverversing")
+		}
+		if err = a.requestGitHubUpdate(r.Context()); err != nil {
+			a.updating.Store(false)
+			return err
+		}
 	case "/api/password":
 		var x struct {
 			Old      string `json:"old"`
@@ -424,6 +559,21 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 		if s.Response == "portal" && a.dns.portalIP == nil {
 			return errors.New("geen IPv4-adres gevonden voor de HTTP-blokkeerpagina; stel HD_BLOCK_IP in")
 		}
+		if s.HTTPSPortal {
+			if !a.blockTLSActive.Load() {
+				if err = probeBlockHTTPSAddr(); err != nil {
+					return err
+				}
+			}
+			ca := a.getBlockCA()
+			if ca == nil {
+				ca, err = ensureBlockCA(a.cfg.dir)
+				if err != nil {
+					return fmt.Errorf("HTTPS-blokkeer-CA kan niet veilig worden ingesteld: %w", err)
+				}
+				a.setBlockCA(ca)
+			}
+		}
 		old := a.cfg.cur.Load().Settings
 		if err = a.cfg.update(false, func(c *Config) error { c.Settings = s; return nil }); err == nil {
 			a.dns.cache.clear()
@@ -471,10 +621,46 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 		if err = decode(r, &x); err == nil {
 			err = a.cfg.profile(x.IP, x.Client)
 		}
-	case "/api/list":
-		var x Feed
+	case "/api/policy-profile":
+		var x PolicyProfile
 		if err = decode(r, &x); err == nil {
-			err = a.cfg.addFeed(x)
+			err = a.cfg.savePolicyProfile(x)
+			if err == nil {
+				a.requestRefresh()
+			}
+		}
+	case "/api/policy-schedule":
+		var x PolicySchedule
+		if err = decode(r, &x); err == nil {
+			err = a.cfg.savePolicySchedule(x)
+			if err == nil {
+				a.requestRefresh()
+			}
+		}
+	case "/api/policy-default":
+		var x struct {
+			ID string `json:"id"`
+		}
+		if err = decode(r, &x); err == nil {
+			err = a.cfg.setDefaultSchedule(x.ID)
+			if err == nil {
+				a.requestRefresh()
+			}
+		}
+	case "/api/list":
+		var x struct {
+			Name     string `json:"name"`
+			URL      string `json:"url"`
+			Kind     string `json:"kind"`
+			Category string `json:"category"`
+			Enabled  *bool  `json:"enabled"`
+		}
+		if err = decode(r, &x); err == nil {
+			feed := Feed{Name: x.Name, URL: x.URL, Kind: x.Kind, Category: x.Category, Enabled: true}
+			if x.Enabled != nil {
+				feed.Enabled = *x.Enabled
+			}
+			err = a.cfg.addFeed(feed)
 			if err == nil {
 				a.requestRefresh()
 			}

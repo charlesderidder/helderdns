@@ -1,0 +1,11 @@
+[Unit]
+Description=HelderDNS bijwerken vanaf GitHub main
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HD_REF=main
+ExecStart=/usr/local/bin/helderdns-update
+TimeoutStartSec=20min
+UMask=0077

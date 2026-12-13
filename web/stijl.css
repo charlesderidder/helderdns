@@ -1504,6 +1504,16 @@ td small,
   font-size: 12px;
   margin-top: 6px;
 }
+.scheduleDay {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) repeat(3, minmax(100px, 1fr));
+  align-items: end;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--softline);
+}
+.scheduleDay:last-of-type { border-bottom: 0; }
+.scheduleDay .checkboxLine { padding-bottom: 10px; }
 /* Forms, settings and dialogs */
 form {
   margin: 0;
@@ -2366,6 +2376,8 @@ svg.spinning {
     --gap: 12px;
     --pad: 15px;
   }
+  .scheduleDay { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .scheduleDay .checkboxLine { grid-column: 1 / -1; padding-bottom: 0; }
   .actions .btn {
     font-size: 12.5px;
   }

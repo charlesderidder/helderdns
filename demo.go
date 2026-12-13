@@ -12,7 +12,7 @@ import (
 )
 
 var demoClients = []Client{
-	{"MacBook Pro", "laptop", false}, {"iPhone van Lisa", "smartphone", false}, {"Samsung Smart TV", "tv", false}, {"Desktop kantoor", "monitor", false}, {"iPad Air", "tablet", false}, {"Home Assistant", "server", false}, {"Pixel 9", "smartphone", false}, {"Sonos One", "speaker", false}, {"PlayStation 5", "gamepad-2", false}, {"Apple Watch", "watch", false}, {"MikroTik", "router", false}, {"NAS", "server", false}, {"iPhone 15", "smartphone", false}, {"Laptop werk", "laptop", false}, {"Apple TV", "tv", false}, {"Chromecast", "tv", false}, {"iPad mini", "tablet", false}, {"Smart Display", "monitor", false},
+	{Name: "MacBook Pro", Kind: "laptop"}, {Name: "iPhone van Lisa", Kind: "smartphone"}, {Name: "Samsung Smart TV", Kind: "tv"}, {Name: "Desktop kantoor", Kind: "monitor"}, {Name: "iPad Air", Kind: "tablet"}, {Name: "Home Assistant", Kind: "server"}, {Name: "Pixel 9", Kind: "smartphone"}, {Name: "Sonos One", Kind: "speaker"}, {Name: "PlayStation 5", Kind: "gamepad-2"}, {Name: "Apple Watch", Kind: "watch"}, {Name: "MikroTik", Kind: "router"}, {Name: "NAS", Kind: "server"}, {Name: "iPhone 15", Kind: "smartphone"}, {Name: "Laptop werk", Kind: "laptop"}, {Name: "Apple TV", Kind: "tv"}, {Name: "Chromecast", Kind: "tv"}, {Name: "iPad mini", Kind: "tablet"}, {Name: "Smart Display", Kind: "monitor"},
 }
 var demoNames = []string{"www.google.com", "api.spotify.com", "www.youtube.com", "gateway.icloud.com", "www.netflix.com", "teams.microsoft.com", "graph.instagram.com", "www.reddit.com", "maps.google.nl", "images.apple.com", "api.github.com", "www.nu.nl", "store.steampowered.com", "cdn.cloudflare.com", "www.wikipedia.org", "www.bol.com", "fonts.gstatic.com", "clients4.google.com", "www.tweakers.net", "www.nos.nl", "www.knmi.nl", "login.live.com", "www.npo.nl", "outlook.office365.com", "www.twitch.tv", "mqtt.homeassistant.io", "i.ytimg.com", "www.kpn.com", "discovery.meethue.com", "static.whatsapp.net", "www.amazon.nl", "www.ziggo.nl", "time.apple.com", "push.services.mozilla.com", "www.dumpert.nl", "www.rijksmuseum.nl", "play.google.com", "www.ad.nl", "www.rotterdam.nl", "www.ikea.com", "www.anwb.nl", "www.debijenkorf.nl", "bol.com", "www.ah.nl", "www.marktplaats.nl", "www.ing.nl", "www.coolblue.nl", "cdn.discordapp.com", "api.smartthings.com", "download.windowsupdate.com", "www.rabobank.nl", "photos.google.com", "www.hilton.com", "ec.europa.eu", "www.buienradar.nl"}
 var ads = []string{"doubleclick.net", "googleadservices.com", "adservice.google.com", "ads.example.net", "analytics.example.com", "metrics.example.org", "ads.test", "tracking.example.net", "pixel.example.com", "stats.example.org", "banner.example.net", "telemetry.example.org"}
@@ -97,8 +97,24 @@ func (a *app) seedDemo() error {
 	}
 	for i, f := range a.cfg.cur.Load().Lists {
 		var data bytes.Buffer
-		names := [][]string{ads, threats}[i]
-		n := []int{87404, 53618}[i]
+		names := []string{}
+		n := 2000
+		switch f.Category {
+		case "general":
+			names, n = ads, 87404
+		case "security":
+			names, n = threats, 53618
+		case "threat":
+			names = threats
+		case "adult":
+			names = []string{"adult-example.test", "nsfw-example.test"}
+		case "gambling":
+			names = []string{"casino-example.test", "bet-example.test"}
+		case "social":
+			names = []string{"social-example.test", "chat-example.test"}
+		case "piracy":
+			names = []string{"piracy-example.test", "torrent-example.test"}
+		}
 		data.WriteString(strings.Join(names, "\n") + "\n")
 		for j := len(names); j < n; j++ {
 			fmt.Fprintf(&data, "demo-%d-%d.test\n", i, j)

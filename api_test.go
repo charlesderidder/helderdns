@@ -151,6 +151,31 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 	req("/api/rule", `{"domain":"ads.test","action":"block","sub":true}`, origin, 200)
 	req("/api/rule", `{"domain":"t.test","action":"block","extra":true}`, origin, 400)
 	req("/api/record", `{"domain":"nas.home.arpa","ip":"192.168.178.18"}`, origin, 200)
+	req("/api/policy-profile", `{"id":"night-test","name":"Test nacht","categories":["adult"],"allowWins":false}`, origin, 200)
+	req("/api/policy-schedule", `{"id":"test-week","name":"Test week","enabled":true,"defaultProfile":"standard","windows":[{"day":1,"start":"22:00","end":"06:00","profile":"night-test"}]}`, origin, 200)
+	req("/api/policy-default", `{"id":"test-week"}`, origin, 200)
+	req("/api/client", `{"ip":"10.0.0.8","name":"Telefoon","kind":"smartphone","scheduleId":"test-week"}`, origin, 200)
+	if cfg.cur.Load().Clients["10.0.0.8"].ScheduleID != "test-week" || cfg.cur.Load().DefaultSchedule != "test-week" {
+		t.Fatal("policy schedule assignment was not saved")
+	}
+	a.dns.portalIP = net.ParseIP("192.0.2.55")
+	backupPassword := "correct-horse-battery"
+	backupReply := req("/api/backup/export", fmt.Sprintf(`{"password":%q}`, backupPassword), origin, 200)
+	var exported struct {
+		Backup string `json:"backup"`
+	}
+	must(t, json.Unmarshal(backupReply.Body.Bytes(), &exported))
+	if !strings.HasPrefix(exported.Backup, backupPrefix) {
+		t.Fatal("encrypted backup missing")
+	}
+	req("/api/rule", `{"domain":"temporary.test","action":"block","sub":true}`, origin, 200)
+	req("/api/backup/import", fmt.Sprintf(`{"password":%q,"backup":%q}`, backupPassword, exported.Backup), origin, 200)
+	if _, ok := cfg.cur.Load().rules["/ads.test"]; !ok {
+		t.Fatal("backup restore did not restore DNS rules")
+	}
+	if _, ok := cfg.cur.Load().rules["/temporary.test"]; ok {
+		t.Fatal("backup restore left later rule changes in place")
+	}
 	w = req("/api/check?domain=x.ads.test", "", origin, 200)
 	var d decision
 	must(t, json.Unmarshal(w.Body.Bytes(), &d))
@@ -171,7 +196,12 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 	a.dns.portalIP = nil
 	req("/api/settings", `{"days":0,"upstream":"quad9","cache":true,"response":"portal","custom":""}`, origin, 400)
 	a.dns.portalIP = net.ParseIP("192.0.2.55")
-	req("/api/settings", `{"days":0,"upstream":"quad9","cache":true,"response":"portal","custom":"","portalTitle":"Geblokkeerd","portalMessage":"Test","portalShowReason":false}`, origin, 200)
+	a.blockTLSActive.Store(true) // The test app has no listener; model a previously bound HTTPS port.
+	req("/api/settings", `{"days":0,"upstream":"quad9","cache":true,"response":"portal","custom":"","portalTitle":"Geblokkeerd","portalMessage":"Test","portalShowReason":false,"httpsPortal":true}`, origin, 200)
+	caReply := req("/api/block-ca.crt", "", origin, 200)
+	if !strings.Contains(caReply.Body.String(), "BEGIN CERTIFICATE") || strings.Contains(caReply.Body.String(), "PRIVATE KEY") {
+		t.Fatal("CA download was not public certificate-only PEM")
+	}
 	newPW := rand.Text()
 	w = req("/api/password", fmt.Sprintf(`{"old":%q,"password":%q}`, pw, newPW), origin, 200)
 	req("/api/state", "", origin, 401)
@@ -191,7 +221,11 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 		t.Fatal("read-only role missing from state")
 	}
 	req("/api/users", "", origin, 403)
+	req("/api/block-ca.crt", "", origin, 403)
+	req("/api/backup/export", `{"password":"correct-horse-battery"}`, origin, 403)
+	req("/api/update", `{}`, origin, 403)
 	req("/api/pause", `{"minutes":5}`, origin, 403)
+	req("/api/policy-profile", `{"id":"x","name":"Viewer edit","categories":[],"allowWins":true}`, origin, 403)
 	secretReply := req("/api/totp/setup", fmt.Sprintf(`{"password":%q}`, viewer.Password), origin, 200)
 	var setup struct {
 		Secret string `json:"secret"`
