@@ -6,7 +6,7 @@ HelderDNS is bedoeld voor gebruik op een vertrouwd LAN. Exposeer poort 8443 en D
 
 Open een GitHub Security Advisory via de private meldingfunctie van de repository, zodra die functie beschikbaar is. Tot die tijd: maak een private melding aan de repository-eigenaar via het contactkanaal op diens GitHub-profiel. Plaats geen werkende exploit, IP-adressen, logs, wachtwoorden of persoonsgegevens in een openbare issue. Vermeld HelderDNS-versie, impact, reproduceerstappen en eventuele mitigatie. Deel geen echte gebruikers-DNS-logs.
 
-We kunnen geen gegarandeerde reactietijd of bug-bounty beloven. Maak vóór updates een backup en controleer wijzigingen in het installatie-script voordat je het als root uitvoert. De dashboardknop voor bijwerken haalt de nieuwste broncode van de vaste GitHub-branch `main` op en voert de installer met rootrechten uit. Gebruik die knop alleen als je de repository en de beheerder vertrouwt. De polkit-regel staat de servicegebruiker alleen toe om de vaste update-unit te starten; ze verleent geen algemene root-shell.
+We kunnen geen gegarandeerde reactietijd of bug-bounty beloven. Maak vóór updates een backup en controleer wijzigingen in het installatie-script voordat je het als root uitvoert. De dashboardknop voor bijwerken haalt een nieuwere stabiele GitHub-tag op, of forceert `main` als er geen nieuwere tag wordt herkend, en voert de installer met rootrechten uit. Gebruik die knop alleen als je de repository en de beheerder vertrouwt. De polkit-regel staat de servicegebruiker alleen toe om de vaste update-unit te starten; ze verleent geen algemene root-shell.
 
 ## Reikwijdte
 

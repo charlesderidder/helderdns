@@ -953,21 +953,33 @@ async function accountPanel() {
 function maintenancePanel() {
   const b = S.backup || {};
   const gh = githubState;
-  const checkText = !gh
-    ? 'Nog niet gecontroleerd.'
-    : gh.disabled
-      ? 'Uitgeschakeld in de demo.'
-      : `Gecontroleerd ${stamp(gh.checkedAt)} · GitHub main ${gh.commit ? esc(gh.commit) : ''}${gh.commitDate ? ` · ${esc(new Date(gh.commitDate).toLocaleString('nl-NL'))}` : ''}${gh.githubVersion ? ` · versie ${esc(gh.githubVersion)}` : ''}${gh.updateAvailable ? gh.commitComparable ? ' · GitHub-main bevat een andere commit' : ' · nieuwere versie gevonden' : gh.commitComparable ? ' · dezelfde commit' : gh.installedCommit === 'unknown' ? ' · build-commit onbekend; alleen versietekst vergeleken' : gh.versionRecognized ? ' · geen nieuwere versietekst gevonden' : ' · versie niet herkend; direct bijwerken blijft mogelijk'}`;
+  const latestTagIsInstalled = gh?.latestTag && String(gh.latestTag).replace(/^v/, '') === String(S.version).replace(/^v/, '');
+  let checkText = 'Nog niet gecontroleerd.';
+  if (gh?.disabled) checkText = 'Uitgeschakeld in de demo.';
+  else if (gh) {
+    const conclusion = gh.tagUpdateAvailable
+      ? 'nieuwere stabiele tag beschikbaar'
+      : gh.mainUpdateAvailable
+        ? gh.commitComparable ? 'GitHub-main bevat een andere commit' : 'nieuwere versie op GitHub main'
+        : latestTagIsInstalled
+          ? 'je draait deze tagversie al'
+          : gh.latestTag
+            ? 'tag is niet nieuwer dan de geïnstalleerde versie'
+            : gh.installedCommit === 'unknown'
+              ? 'build-commit onbekend; vergelijking op versietekst'
+              : gh.versionRecognized ? 'geen nieuwere versie gevonden' : 'versie niet herkend; GitHub-update blijft mogelijk';
+    checkText = `Gecontroleerd ${stamp(gh.checkedAt)} · GitHub-tag ${gh.latestTag ? `${esc(gh.latestTag)}${gh.tagCommit ? ` (${esc(gh.tagCommit)})` : ''}` : 'geen stabiele tag gevonden'} · main ${gh.commit ? esc(gh.commit) : ''}${gh.commitDate ? ` · ${esc(new Date(gh.commitDate).toLocaleString('nl-NL'))}` : ''}${gh.githubVersion ? ` · versie main ${esc(gh.githubVersion)}` : ''} · ${conclusion}`;
+  }
   const controls = S.demo
     ? notice('Updatecontrole en bijwerken zijn uitgeschakeld in deze demo.')
     : S.user.role === 'admin'
       ? `<div class="actions">${btn('github-check', 'refresh-cw', 'Controleer GitHub')}${btn('github-update', 'download', 'Nu via GitHub bijwerken', 'primary')}</div>`
       : notice('Alleen een beheerder kan GitHub controleren of bijwerken.');
   return `<section class="panel pad stack">${titleRow('Systeemstatus & herstel', chip('v' + esc(S.version), 'blue'), 'server')}
-    <div class="three">${mini('server', 'blue', 'Geïnstalleerde versie', 'v' + esc(S.version))}${mini('github', 'violet', 'GitHub-controle', gh?.updateAvailable ? 'Update beschikbaar' : gh ? 'Controle uitgevoerd' : 'Nog niet gecontroleerd')}${mini('hard-drive', 'green', 'Configuratieback-up', b.lastCreated ? stamp(b.lastCreated) : 'Nog niet gemaakt')}</div>
+    <div class="three">${mini('server', 'blue', 'Geïnstalleerde versie', 'v' + esc(S.version))}${mini('github', 'violet', 'GitHub-controle', gh?.tagUpdateAvailable ? 'Nieuwere tag' : gh?.mainUpdateAvailable ? 'Main wijkt af' : gh ? 'Gecontroleerd' : 'Nog niet gecontroleerd')}${mini('hard-drive', 'green', 'Configuratieback-up', b.lastCreated ? stamp(b.lastCreated) : 'Nog niet gemaakt')}</div>
     <p class="smaller" id="githubStatus">${checkText}</p>
     ${controls}
-    <small>De controle vergelijkt het build-commit (als dat is vastgelegd) en de versietekst in GitHub main. De knop “Nu via GitHub bijwerken” installeert altijd de nieuwste broncode van main, ook als de versie onbekend is of de controle geen update aanwijst. Als GitHub main achterloopt op deze installatie kan dit een downgrade zijn: maak eerst een back-up en controleer de commit. De update voert de GitHub-installer als root uit, herstart HelderDNS en bewaart de configuratie. DNS kan tijdelijk onderbroken zijn; bij een mislukte upgrade probeert de installer de vorige binary terug te zetten.</small>
+    <small>De controle vergelijkt de nieuwste stabiele versie-tag op GitHub met de geïnstalleerde versie en toont daarnaast de actuele main-commit. De knop “Nu via GitHub bijwerken” installeert een nieuwere versie-tag als die bestaat; anders haalt hij altijd GitHub main op, ook als de versie onbekend is of de controle geen update aanwijst. Als de gekozen tag/main achterloopt op deze installatie kan dit een downgrade zijn: maak eerst een back-up en controleer de commit. De update voert de GitHub-installer als root uit, herstart HelderDNS en bewaart de configuratie. DNS kan tijdelijk onderbroken zijn; bij een mislukte upgrade probeert de installer de vorige binary terug te zetten.</small>
     <div class="divider"></div>${titleRow('Back-upstatus', '', 'hard-drive')}
     <p>Laatste back-up gegenereerd: <b>${b.lastCreated ? stamp(b.lastCreated) : 'nog niet'}</b>. Laatste configuratieherstel: <b>${b.lastRestored ? stamp(b.lastRestored) : 'nog niet'}</b>.</p>
     <small>Deze status registreert het aanmaken op deze installatie; HelderDNS kan niet controleren of je het gedownloade bestand veilig buiten de LXC hebt bewaard. Maak vóór een update een versleutelde configuratieback-up en bewaar het wachtwoord apart.</small>

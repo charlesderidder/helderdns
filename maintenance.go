@@ -23,18 +23,31 @@ type backupStatus struct {
 }
 
 type githubStatus struct {
-	CurrentVersion    string `json:"currentVersion"`
-	InstalledCommit   string `json:"installedCommit,omitempty"`
-	GitHubVersion     string `json:"githubVersion,omitempty"`
-	Commit            string `json:"commit,omitempty"`
-	CommitDate        string `json:"commitDate,omitempty"`
-	UpdateAvailable   bool   `json:"updateAvailable"`
-	CommitComparable  bool   `json:"commitComparable"`
-	VersionRecognized bool   `json:"versionRecognized"`
-	CheckedAt         int64  `json:"checkedAt"`
+	CurrentVersion      string `json:"currentVersion"`
+	InstalledCommit     string `json:"installedCommit,omitempty"`
+	GitHubVersion       string `json:"githubVersion,omitempty"`
+	LatestTag           string `json:"latestTag,omitempty"`
+	TagCommit           string `json:"tagCommit,omitempty"`
+	Commit              string `json:"commit,omitempty"`
+	CommitDate          string `json:"commitDate,omitempty"`
+	UpdateAvailable     bool   `json:"updateAvailable"`
+	TagUpdateAvailable  bool   `json:"tagUpdateAvailable"`
+	MainUpdateAvailable bool   `json:"mainUpdateAvailable"`
+	CommitComparable    bool   `json:"commitComparable"`
+	VersionRecognized   bool   `json:"versionRecognized"`
+	CheckedAt           int64  `json:"checkedAt"`
+}
+
+type githubTag struct {
+	Name   string `json:"name"`
+	Commit struct {
+		SHA string `json:"sha"`
+	} `json:"commit"`
 }
 
 var githubVersionPattern = regexp.MustCompile(`(?m)version\s*=\s*"([0-9]+(?:\.[0-9]+){1,3}(?:[-+][A-Za-z0-9.-]+)?)"`)
+var stableTagPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
+var buildCommitPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 
 func (a *app) backupStatus() backupStatus {
 	var status backupStatus
@@ -114,6 +127,18 @@ func (a *app) checkGitHub(ctx context.Context) (githubStatus, error) {
 	}
 	status.Commit = commit.SHA[:12]
 	status.CommitDate = commit.Commit.Committer.Date
+
+	var tags []githubTag
+	if err := githubGet(ctx, "https://api.github.com/repos/"+githubRepo+"/tags?per_page=100", &tags); err != nil {
+		return status, err
+	}
+	if tag, ok := latestStableGitHubTag(tags); ok {
+		status.LatestTag = tag.Name
+		if len(tag.Commit.SHA) >= 12 {
+			status.TagCommit = tag.Commit.SHA[:12]
+		}
+	}
+
 	ctxRaw, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctxRaw, http.MethodGet, "https://raw.githubusercontent.com/"+githubRepo+"/main/config.go", nil)
@@ -142,17 +167,47 @@ func (a *app) checkGitHub(ctx context.Context) (githubStatus, error) {
 	match := githubVersionPattern.FindSubmatch(body)
 	if len(match) == 2 {
 		status.GitHubVersion = string(match[1])
-		current, cOK := numericVersion(version)
-		latest, lOK := numericVersion(status.GitHubVersion)
-		status.VersionRecognized = cOK && lOK
-		if len(buildCommit) == 40 && regexp.MustCompile(`^[0-9a-fA-F]{40}$`).MatchString(buildCommit) {
-			status.CommitComparable = true
-			status.UpdateAvailable = !strings.EqualFold(buildCommit, commit.SHA)
-		} else if status.VersionRecognized {
-			status.UpdateAvailable = compareNumericVersion(latest, current) > 0
+	}
+
+	current, currentOK := numericVersion(version)
+	mainVersion, mainOK := numericVersion(status.GitHubVersion)
+	if currentOK && mainOK && compareNumericVersion(mainVersion, current) > 0 {
+		status.MainUpdateAvailable = true
+	}
+	if buildCommitPattern.MatchString(buildCommit) {
+		status.CommitComparable = true
+		if !strings.EqualFold(buildCommit, commit.SHA) {
+			status.MainUpdateAvailable = true
 		}
 	}
+	if status.LatestTag != "" {
+		tagVersion, tagOK := numericVersion(status.LatestTag)
+		status.VersionRecognized = currentOK && tagOK
+		status.TagUpdateAvailable = status.VersionRecognized && compareNumericVersion(tagVersion, current) > 0
+	} else {
+		status.VersionRecognized = currentOK && mainOK
+	}
+	status.UpdateAvailable = status.TagUpdateAvailable || status.MainUpdateAvailable
 	return status, nil
+}
+
+func latestStableGitHubTag(tags []githubTag) (githubTag, bool) {
+	var best githubTag
+	var bestVersion []int
+	found := false
+	for _, tag := range tags {
+		if !stableTagPattern.MatchString(tag.Name) {
+			continue
+		}
+		v, ok := numericVersion(tag.Name)
+		if !ok {
+			continue
+		}
+		if !found || compareNumericVersion(v, bestVersion) > 0 {
+			best, bestVersion, found = tag, v, true
+		}
+	}
+	return best, found
 }
 
 func numericVersion(s string) ([]int, bool) {

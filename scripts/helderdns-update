@@ -4,7 +4,7 @@ set -Eeuo pipefail
 umask 077
 export LC_ALL=C
 REPO=charlesderidder/helderdns
-REF=${HD_REF:-main}
+REF=${HD_REF:-latest}
 TEMP=''
 say() { printf '\n  [HelderDNS] %s\n' "$*"; }
 die() { printf '\n  Fout: %s\n' "$*" >&2; exit 1; }
@@ -18,6 +18,25 @@ main() {
     [[ -f /var/lib/helderdns/config.json && -s /usr/local/bin/helderdns ]] || die 'Dit lijkt geen bestaande HelderDNS-installatie. Er is niets gewijzigd.'
     [[ $REF =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ ]] || die 'Ongeldige HD_REF. Gebruik een tag, eenvoudige branchnaam of commit-hash.'
     command -v curl >/dev/null || die 'curl ontbreekt.'
+    if [[ $REF == latest ]]; then
+        local current latest_tag sorted
+        current=$(/usr/local/bin/helderdns version 2>/dev/null || true)
+        latest_tag=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 \
+            "https://api.github.com/repos/$REPO/tags?per_page=100" 2>/dev/null | grep -Eo '"name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+"' | sed -E 's/.*"([^"]+)"/\1/' | sort -Vu | tail -n1 || true)
+        if [[ $current =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ && $latest_tag =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            sorted=$(printf '%s\n%s\n' "v${current#v}" "v${latest_tag#v}" | sort -Vu | tail -n1)
+            if [[ $sorted == "v${latest_tag#v}" && "v${current#v}" != "v${latest_tag#v}" ]]; then
+                REF=$latest_tag
+                say "Nieuwere GitHub-tag gevonden: $REF."
+            else
+                REF=main
+                say 'Geen nieuwere stabiele tag dan de geïnstalleerde versie; werk geforceerd bij vanaf GitHub main.'
+            fi
+        else
+            REF=main
+            say 'Geen versieerbare stabiele tag of lokale versieherkenning; werk geforceerd bij vanaf GitHub main.'
+        fi
+    fi
     TEMP=$(mktemp -d /var/tmp/helderdns-update.XXXXXXXX)
     trap cleanup EXIT
     say "Download HelderDNS ($REF); bestaande configuratie en gegevens blijven staan."

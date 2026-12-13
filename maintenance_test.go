@@ -18,6 +18,19 @@ func TestNumericVersionComparison(t *testing.T) {
 	}
 }
 
+func TestLatestStableGitHubTag(t *testing.T) {
+	tags := []githubTag{{Name: "v1.9.9"}, {Name: "v1.10.0"}, {Name: "v1.11.0-rc.1"}, {Name: "nightly"}}
+	got, ok := latestStableGitHubTag(tags)
+	if !ok || got.Name != "v1.10.0" {
+		t.Fatalf("expected highest stable semver tag v1.10.0, got %#v", got)
+	}
+	current, _ := numericVersion("1.10.0")
+	latest, _ := numericVersion(got.Name)
+	if compareNumericVersion(latest, current) != 0 {
+		t.Fatal("same installed tag version should not be considered newer")
+	}
+}
+
 func TestBackupStatusPersistsGenerationAndRestore(t *testing.T) {
 	cfg, err := openStore(t.TempDir())
 	if err != nil {

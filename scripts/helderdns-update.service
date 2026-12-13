@@ -1,11 +1,11 @@
 [Unit]
-Description=HelderDNS bijwerken vanaf GitHub main
+Description=HelderDNS bijwerken vanaf GitHub-tag of main
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=oneshot
-Environment=HD_REF=main
+Environment=HD_REF=latest
 ExecStart=/usr/local/bin/helderdns-update
 TimeoutStartSec=20min
 UMask=0077

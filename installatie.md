@@ -1,6 +1,6 @@
 # HelderDNS installeren en gebruiken
 
-Deze handleiding hoort bij HelderDNS 1.7.0. De Proxmox-helper maakt automatisch een **Debian 13, unprivileged LXC** aan en installeert daarin de DNS-filterdienst, een HTTPS-dashboard en SQLite-logboek. Het project is bedoeld voor een eigen vertrouwd netwerk.
+Deze handleiding hoort bij HelderDNS 1.7.1. De Proxmox-helper maakt automatisch een **Debian 13, unprivileged LXC** aan en installeert daarin de DNS-filterdienst, een HTTPS-dashboard en SQLite-logboek. Het project is bedoeld voor een eigen vertrouwd netwerk.
 
 > **Belangrijke reikwijdte:** HelderDNS is geen volledige HTTP(S)-proxy, VPN, firewall of pakketinspecteur. DNS routeert niet al het internetverkeer door HelderDNS. Standaard wordt HTTPS niet onderschept. Alleen als een beheerder de opt-in HTTPS-blokkeerpagina inschakelt en clients de HelderDNS-CA vertrouwen, wordt TLS voor uitsluitend geblokkeerde hosts lokaal beëindigd om de blokkadepagina te serveren; die aanvraag wordt niet naar de echte site doorgestuurd en formulierwaarden/request-bodies worden niet opgeslagen. DNS-logs bevatten aangevraagde domeinnamen, geen gewone URL-paden of pagina-inhoud.
 >
@@ -197,7 +197,7 @@ Begin met de standaardbewaartermijn van 7 dagen of kies een kortere termijn. Log
 
 ## 9. Updates en beheer
 
-Op **Overzicht** staan de geïnstalleerde versie, de GitHub-versiecontrole, het tijdstip van de laatst gegenereerde configuratieback-up en herstelstappen. **Controleer GitHub** vergelijkt het vastgelegde build-commit (indien beschikbaar) en de `version` in de broncode op `main`. **Nu via GitHub bijwerken** installeert altijd de nieuwste `main`-broncode, ook als de versietekst ontbreekt, gelijk is of lager lijkt. De knop start de root-bevoegde updater in de bestaande LXC; de dienst kan tijdens installatie kort opnieuw starten. De updatehelper geeft de servicegebruiker uitsluitend toestemming om de vaste `helderdns-update.service` te starten. Maak vooraf bij voorkeur een versleutelde configuratieback-up en lees de wijziging/release-notes op GitHub.
+Op **Overzicht** staan de geïnstalleerde versie, de GitHub-versiecontrole, het tijdstip van de laatst gegenereerde configuratieback-up en herstelstappen. **Controleer GitHub** vergelijkt de geïnstalleerde versie met de hoogste stabiele numerieke tag (`vX.Y.Z`) en toont daarnaast de actuele `main`-commit. **Nu via GitHub bijwerken** installeert een nieuwere stabiele tag; als er geen nieuwere tag of geen herkenbare versie is, haalt het geforceerd de broncode van `main` op. De knop start de root-bevoegde updater in de bestaande LXC; de dienst kan tijdens installatie kort opnieuw starten. De updatehelper geeft de servicegebruiker uitsluitend toestemming om de vaste `helderdns-update.service` te starten. Maak vooraf bij voorkeur een versleutelde configuratieback-up en lees de wijziging/release-notes op GitHub.
 
 De dashboard-status meldt wanneer een back-up is gegenereerd of een configuratie hersteld. Dit bewijst niet dat de browser het bestand succesvol heeft opgeslagen of dat je het buiten de LXC veilig hebt bewaard. Bewaar het `.helderdns-backup`-bestand en het zelfgekozen wachtwoord apart. Herstel de configuratie via **Instellingen → Beheer → Configuratie herstellen**: selecteer het bestand, voer het wachtwoord in en bevestig het vervangen van de DNS-configuratie. Accounts, DNS-logboek en TLS-certificaten zitten niet in die configuratie-export. Voor volledig systeemherstel gebruik je een volledige Proxmox-LXC-back-up.
 
@@ -213,7 +213,7 @@ Deze opdracht wordt vanaf versie 1.1.0 geïnstalleerd. Werk je bij vanaf een oud
 curl -fsSL https://raw.githubusercontent.com/charlesderidder/helderdns/main/install.sh | bash
 ```
 
-Daarna volstaat `helderdns-update`. De updater haalt de nieuwste broncode van `main` op, bouwt en test de nieuwe dienst, en schakelt daarna de bestaande installatie over. Configuratie, wachtwoord, TLS-certificaat, instellingen en DNS-logboek in `/var/lib/helderdns` blijven behouden. Als build of zelftest faalt, probeert het installatieproces de vorige binary en systemd-unit terug te zetten. Voer geen tweede updater tegelijk uit. De Proxmox-node-shell kan de LXC openen met `pct enter <CTID>`.
+Daarna volstaat `helderdns-update`. De updater haalt bij een nieuwere stabiele `vX.Y.Z`-tag die tag op; anders gebruikt hij `main` als geforceerde GitHub-update. De updater bouwt en test de nieuwe dienst, en schakelt daarna de bestaande installatie over. Configuratie, wachtwoord, TLS-certificaat, instellingen en DNS-logboek in `/var/lib/helderdns` blijven behouden. Als build of zelftest faalt, probeert het installatieproces de vorige binary en systemd-unit terug te zetten. Voer geen tweede updater tegelijk uit. De Proxmox-node-shell kan de LXC openen met `pct enter <CTID>`.
 
 Voor een specifieke gepubliceerde tag/branch kan eenmalig `HD_REF=v1.3.0 helderdns-update` worden gebruikt; kies alleen een versie die daadwerkelijk in GitHub is gepubliceerd. Standaard is `main`. Maak vooraf een Proxmox-back-up en lees de release notes bij grote versies.
 
