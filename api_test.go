@@ -78,6 +78,39 @@ func TestHistory(t *testing.T) {
 		t.Error("old IP persisted")
 	}
 }
+func TestExtensionArchiveContainsBothBrowserBuilds(t *testing.T) {
+	w := httptest.NewRecorder()
+	sendExtension(w)
+	archive, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	must(t, err)
+	files := map[string]bool{}
+	for _, f := range archive.File {
+		files[f.Name] = true
+	}
+	for _, name := range []string{"manifest.json", "manifest.firefox.json", "popup.html", "popup.js", "options.html", "options.js", "adblock.js"} {
+		if !files[name] {
+			t.Errorf("extension archive missing %s", name)
+		}
+	}
+}
+
+func TestBrowserExtensionOriginValidation(t *testing.T) {
+	for _, origin := range []string{
+		"chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+		"moz-extension://12345678-abcd-1234-abcd-123456789012",
+		"moz-extension://{12345678-abcd-1234-abcd-123456789012}",
+	} {
+		if !browserExtensionOrigin(origin) {
+			t.Errorf("valid extension origin rejected: %s", origin)
+		}
+	}
+	for _, origin := range []string{"https://example.com", "chrome-extension://abcdefghijklmnopabcdefghijklmnop/path", "chrome-extension://abcdefghijklmnopabcdefghijklmnop.evil", "moz-extension://id/path"} {
+		if browserExtensionOrigin(origin) {
+			t.Errorf("invalid extension origin accepted: %s", origin)
+		}
+	}
+}
+
 func TestWebAuthPrivacyAndConfig(t *testing.T) {
 	cfg := testStore(t)
 	dir := cfg.dir
@@ -92,6 +125,9 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 	must(t, err)
 	defer hist.close()
 	a := &app{cfg: cfg, hist: hist, auth: auth, dns: newResolver(cfg, hist, allow), admin: allow, start: time.Now(), refresh: make(chan struct{}, 1)}
+	if err = a.setUpdateProgress(updateProgress{State: "running", Phase: "compile", Progress: 62, Message: "Compileren", Target: "v1.7.4"}); err != nil {
+		t.Fatal(err)
+	}
 	const origin = "https://192.168.178.10:8443"
 	var cookie *http.Cookie
 	req := func(path, body, from string, expected int) *httptest.ResponseRecorder {
@@ -126,6 +162,13 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 		t.Fatal("unsafe cookie")
 	}
 	state := req("/api/state", "", origin, 200).Body.String()
+	if !strings.Contains(state, `"updateProgress":{"state":"running","phase":"compile","progress":62`) {
+		t.Fatal("update progress missing from dashboard state")
+	}
+	progressReply := req("/api/update-progress", "", origin, 200).Body.String()
+	if !strings.Contains(progressReply, `"phase":"compile"`) {
+		t.Fatal("dedicated update progress endpoint missing current phase")
+	}
 	if strings.Contains(state, pw) || strings.Contains(state, "\"hash\"") || strings.Contains(state, "totpSecret") {
 		t.Fatal("credentials in API state")
 	}
@@ -144,6 +187,90 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 	}
 	req("/api/users/role", `{"username":"view-1","role":"admin"}`, origin, 200)
 	req("/api/users/role", `{"username":"view-1","role":"viewer"}`, origin, 200)
+	tokenReply := req("/api/tokens", `{"name":"test-extensie"}`, origin, 201)
+	var tokenResult struct {
+		Token string          `json:"token"`
+		Item  apiTokenSummary `json:"item"`
+	}
+	must(t, json.Unmarshal(tokenReply.Body.Bytes(), &tokenResult))
+	if tokenResult.Token == "" || tokenResult.Item.Name != "test-extensie" {
+		t.Fatal("API token response missing one-time secret or metadata")
+	}
+	tokenList := req("/api/tokens", "", origin, 200).Body.String()
+	if strings.Contains(tokenList, tokenResult.Token) || strings.Contains(tokenList, "hash") {
+		t.Fatal("token listing exposed secret material")
+	}
+	preflight := httptest.NewRequest(http.MethodOptions, origin+"/api/state", nil)
+	preflight.RemoteAddr = "192.168.178.25:1234"
+	preflight.Header.Set("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+	preflight.Header.Set("Access-Control-Request-Method", "POST")
+	preflight.Header.Set("Access-Control-Request-Headers", "authorization,content-type,x-helderdns")
+	preflightW := httptest.NewRecorder()
+	a.ServeHTTP(preflightW, preflight)
+	if preflightW.Code != http.StatusNoContent {
+		t.Fatalf("extension preflight returned %d", preflightW.Code)
+	}
+	if got := preflightW.Header().Get("Access-Control-Allow-Origin"); got != "chrome-extension://abcdefghijklmnopabcdefghijklmnop" {
+		t.Fatalf("unexpected extension CORS origin: %q", got)
+	}
+	extensionReq := httptest.NewRequest(http.MethodPost, origin+"/api/pause", strings.NewReader(`{"minutes":30}`))
+	extensionReq.RemoteAddr = "192.168.178.25:1234"
+	extensionReq.Header.Set("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+	extensionReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	extensionReq.Header.Set("Authorization", "Bearer "+tokenResult.Token)
+	extensionReq.Header.Set("Content-Type", "application/json")
+	extensionReq.Header.Set("X-HelderDNS", "1")
+	extensionW := httptest.NewRecorder()
+	a.ServeHTTP(extensionW, extensionReq)
+	if extensionW.Code != 200 {
+		t.Fatalf("token-authenticated extension API request returned %d: %s", extensionW.Code, extensionW.Body.String())
+	}
+	allowedRule := httptest.NewRequest(http.MethodPost, origin+"/api/rule", strings.NewReader(`{"domain":"extension.test","action":"block","sub":true,"client":""}`))
+	allowedRule.RemoteAddr = "192.168.178.25:1234"
+	allowedRule.Header.Set("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+	allowedRule.Header.Set("Sec-Fetch-Site", "cross-site")
+	allowedRule.Header.Set("Authorization", "Bearer "+tokenResult.Token)
+	allowedRule.Header.Set("Content-Type", "application/json")
+	allowedRule.Header.Set("X-HelderDNS", "1")
+	allowedRuleW := httptest.NewRecorder()
+	a.ServeHTTP(allowedRuleW, allowedRule)
+	if allowedRuleW.Code != 200 {
+		t.Fatalf("limited token could not create site rule: %d %s", allowedRuleW.Code, allowedRuleW.Body.String())
+	}
+	if _, ok := cfg.cur.Load().rules["/extension.test"]; !ok {
+		t.Fatal("extension site rule was not saved")
+	}
+	extensionGet := func(path string, expected int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, origin+path, nil)
+		r.RemoteAddr = "192.168.178.25:1234"
+		r.Header.Set("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+		r.Header.Set("Authorization", "Bearer "+tokenResult.Token)
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		if w.Code != expected {
+			t.Fatalf("extension GET %s: got %d want %d: %s", path, w.Code, expected, w.Body.String())
+		}
+		return w
+	}
+	limitedState := extensionGet("/api/extension/state", 200).Body.String()
+	if strings.Contains(limitedState, "config") || strings.Contains(limitedState, "users") {
+		t.Fatal("extension status leaked full dashboard state")
+	}
+	extensionGet("/api/state", 403)
+	extensionGet("/api/users", 403)
+	badRule := httptest.NewRequest(http.MethodPost, origin+"/api/rule", strings.NewReader(`{"domain":"ads.test","action":"block","sub":true,"client":"192.168.178.2"}`))
+	badRule.RemoteAddr = "192.168.178.25:1234"
+	badRule.Header.Set("Origin", "chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+	badRule.Header.Set("Sec-Fetch-Site", "cross-site")
+	badRule.Header.Set("Authorization", "Bearer "+tokenResult.Token)
+	badRule.Header.Set("Content-Type", "application/json")
+	badRule.Header.Set("X-HelderDNS", "1")
+	badRuleW := httptest.NewRecorder()
+	a.ServeHTTP(badRuleW, badRule)
+	if badRuleW.Code != http.StatusForbidden {
+		t.Fatalf("extension token should not create per-client rules: %d", badRuleW.Code)
+	}
 	req("/api/pause", `{"minutes":5}`, "https://other.example", 403)
 	req("/api/pause", `{"minutes":5}`, origin, 200)
 	req("/api/pause", `{"minutes":0}`, origin, 200)

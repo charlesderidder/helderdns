@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,9 @@ type githubStatus struct {
 	GitHubVersion       string `json:"githubVersion,omitempty"`
 	LatestTag           string `json:"latestTag,omitempty"`
 	TagCommit           string `json:"tagCommit,omitempty"`
+	TagSourceVersion    string `json:"tagSourceVersion,omitempty"`
+	TagVersionMismatch  bool   `json:"tagVersionMismatch"`
+	UpdateTarget        string `json:"updateTarget,omitempty"`
 	Commit              string `json:"commit,omitempty"`
 	CommitDate          string `json:"commitDate,omitempty"`
 	UpdateAvailable     bool   `json:"updateAvailable"`
@@ -36,6 +40,15 @@ type githubStatus struct {
 	CommitComparable    bool   `json:"commitComparable"`
 	VersionRecognized   bool   `json:"versionRecognized"`
 	CheckedAt           int64  `json:"checkedAt"`
+}
+
+type updateProgress struct {
+	State     string `json:"state"`
+	Phase     string `json:"phase"`
+	Progress  int    `json:"progress"`
+	Message   string `json:"message"`
+	Target    string `json:"target"`
+	UpdatedAt int64  `json:"updatedAt"`
 }
 
 type githubTag struct {
@@ -109,6 +122,40 @@ func githubGet(ctx context.Context, url string, dst any) error {
 	return json.Unmarshal(body, dst)
 }
 
+func githubSourceVersion(ctx context.Context, ref string) (string, error) {
+	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`).MatchString(ref) {
+		return "", errors.New("ongeldige GitHub-ref")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://raw.githubusercontent.com/"+githubRepo+"/"+ref+"/config.go", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "HelderDNS/"+version)
+	client := &http.Client{Timeout: 7 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" || req.URL.Host != "raw.githubusercontent.com" || len(via) >= 3 {
+			return errors.New("onveilige GitHub-redirect")
+		}
+		return nil
+	}}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GitHub bronbestand antwoordde met HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+	if err != nil {
+		return "", err
+	}
+	match := githubVersionPattern.FindSubmatch(body)
+	if len(match) != 2 {
+		return "", errors.New("versie ontbreekt in config.go")
+	}
+	return string(match[1]), nil
+}
+
 func (a *app) checkGitHub(ctx context.Context) (githubStatus, error) {
 	status := githubStatus{CurrentVersion: version, InstalledCommit: buildCommit, CheckedAt: time.Now().Unix()}
 	var commit struct {
@@ -139,36 +186,11 @@ func (a *app) checkGitHub(ctx context.Context) (githubStatus, error) {
 		}
 	}
 
-	ctxRaw, cancel := context.WithTimeout(ctx, 7*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctxRaw, http.MethodGet, "https://raw.githubusercontent.com/"+githubRepo+"/main/config.go", nil)
+	githubMainVersion, err := githubSourceVersion(ctx, "main")
 	if err != nil {
 		return status, err
 	}
-	req.Header.Set("User-Agent", "HelderDNS/"+version)
-	client := &http.Client{Timeout: 7 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if req.URL.Scheme != "https" || req.URL.Host != "raw.githubusercontent.com" || len(via) >= 3 {
-			return errors.New("onveilige GitHub-redirect")
-		}
-		return nil
-	}}
-	resp, err := client.Do(req)
-	if err != nil {
-		return status, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return status, fmt.Errorf("GitHub bronbestand antwoordde met HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
-	if err != nil {
-		return status, err
-	}
-	match := githubVersionPattern.FindSubmatch(body)
-	if len(match) == 2 {
-		status.GitHubVersion = string(match[1])
-	}
-
+	status.GitHubVersion = githubMainVersion
 	current, currentOK := numericVersion(version)
 	mainVersion, mainOK := numericVersion(status.GitHubVersion)
 	if currentOK && mainOK && compareNumericVersion(mainVersion, current) > 0 {
@@ -181,13 +203,23 @@ func (a *app) checkGitHub(ctx context.Context) (githubStatus, error) {
 		}
 	}
 	if status.LatestTag != "" {
+		sourceVersion, sourceErr := githubSourceVersion(ctx, status.LatestTag)
+		if sourceErr == nil {
+			status.TagSourceVersion = sourceVersion
+		}
 		tagVersion, tagOK := numericVersion(status.LatestTag)
-		status.VersionRecognized = currentOK && tagOK
+		_, sourceOK := numericVersion(status.TagSourceVersion)
+		status.TagVersionMismatch = !stableTagMatchesSource(status.LatestTag, status.TagSourceVersion)
+		status.VersionRecognized = currentOK && tagOK && sourceOK && !status.TagVersionMismatch
 		status.TagUpdateAvailable = status.VersionRecognized && compareNumericVersion(tagVersion, current) > 0
 	} else {
 		status.VersionRecognized = currentOK && mainOK
 	}
 	status.UpdateAvailable = status.TagUpdateAvailable || status.MainUpdateAvailable
+	status.UpdateTarget = "main"
+	if status.TagUpdateAvailable {
+		status.UpdateTarget = status.LatestTag
+	}
 	return status, nil
 }
 
@@ -208,6 +240,12 @@ func latestStableGitHubTag(tags []githubTag) (githubTag, bool) {
 		}
 	}
 	return best, found
+}
+
+func stableTagMatchesSource(tag, sourceVersion string) bool {
+	tagVersion, tagOK := numericVersion(tag)
+	source, sourceOK := numericVersion(sourceVersion)
+	return tagOK && sourceOK && compareNumericVersion(tagVersion, source) == 0
 }
 
 func numericVersion(s string) ([]int, bool) {
@@ -248,6 +286,36 @@ func compareNumericVersion(a, b []int) int {
 	return 0
 }
 
+func (a *app) updateProgress() updateProgress {
+	idle := updateProgress{State: "idle", Message: "Nog geen GitHub-update uitgevoerd."}
+	data, err := os.ReadFile(a.cfg.dir + "/update-status.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return idle
+	}
+	if err != nil || len(data) > 16<<10 {
+		return updateProgress{State: "failed", Phase: "status", Message: "Update-status kan niet worden gelezen; controleer de LXC-journal."}
+	}
+	var p updateProgress
+	if json.Unmarshal(data, &p) != nil {
+		return updateProgress{State: "failed", Phase: "status", Message: "Update-statusbestand is ongeldig; controleer de LXC-journal."}
+	}
+	if !slices.Contains([]string{"queued", "running", "succeeded", "failed"}, p.State) || p.Progress < 0 || p.Progress > 100 || len(p.Message) > 240 || len(p.Target) > 80 {
+		return updateProgress{State: "failed", Phase: "status", Message: "Update-statusbestand is ongeldig; controleer de LXC-journal.", UpdatedAt: p.UpdatedAt}
+	}
+	if p.UpdatedAt > 0 && p.State == "queued" && time.Since(time.Unix(p.UpdatedAt, 0)) > 2*time.Minute {
+		p.State, p.Phase, p.Message = "failed", "stale", "Updatehelper is niet gestart; controleer helderdns-update.service."
+	}
+	if p.State == "running" && p.UpdatedAt > 0 && time.Since(time.Unix(p.UpdatedAt, 0)) > 30*time.Minute {
+		p.State, p.Phase, p.Message = "failed", "stale", "Geen voortgang in 30 minuten; controleer helderdns-update.service."
+	}
+	return p
+}
+
+func (a *app) setUpdateProgress(p updateProgress) error {
+	p.UpdatedAt = time.Now().Unix()
+	return saveJSON(a.cfg.dir+"/update-status.json", p)
+}
+
 func (a *app) requestGitHubUpdate(ctx context.Context) error {
 	if a.demo {
 		return errors.New("bijwerken is uitgeschakeld in de demo")
@@ -258,6 +326,9 @@ func (a *app) requestGitHubUpdate(ctx context.Context) error {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return errors.New("systemd-updatehelper ontbreekt; voer eerst een normale HelderDNS-update uit")
 	}
+	if err := a.setUpdateProgress(updateProgress{State: "queued", Phase: "queued", Progress: 1, Message: "Update wordt aan de LXC-updatehelper aangeboden.", Target: "latest"}); err != nil {
+		return fmt.Errorf("updatevoortgang kan niet worden opgeslagen: %w", err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "systemctl", "start", "--no-block", "helderdns-update.service")
@@ -266,6 +337,7 @@ func (a *app) requestGitHubUpdate(ctx context.Context) error {
 		if text == "" {
 			text = err.Error()
 		}
+		_ = a.setUpdateProgress(updateProgress{State: "failed", Phase: "start", Progress: 0, Message: "Updatehelper kon niet starten. Controleer helderdns-update.service.", Target: "latest"})
 		return fmt.Errorf("GitHub-update kon niet worden gestart: %s", text)
 	}
 	go func() {
@@ -278,6 +350,13 @@ func (a *app) requestGitHubUpdate(ctx context.Context) error {
 			active := exec.CommandContext(check, "systemctl", "is-active", "--quiet", "helderdns-update.service").Run() == nil
 			stop()
 			if !active {
+				p := a.updateProgress()
+				if p.State == "queued" || p.State == "running" {
+					if p.UpdatedAt > 0 && time.Since(time.Unix(p.UpdatedAt, 0)) <= 20*time.Second {
+						continue
+					}
+					_ = a.setUpdateProgress(updateProgress{State: "failed", Phase: "start", Progress: p.Progress, Message: "Updatehelper is gestopt voordat hij een resultaat rapporteerde. Controleer helderdns-update.service.", Target: p.Target})
+				}
 				a.updating.Store(false)
 				return
 			}

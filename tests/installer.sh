@@ -77,6 +77,13 @@ grep -Fq 'old-auth' "$ROOT/scripts/install-lxc.sh"
 grep -Fq 'reset-login' "$ROOT/installatie.md"
 grep -Fq 'helderdns-update' "$ROOT/README.md"
 grep -Fq "codeload.github.com/\$REPO/tar.gz/\$REF" "$ROOT/scripts/helderdns-update"
+# shellcheck disable=SC2016 # The test matches a literal shell expression in the updater.
+grep -Fq 'source_version "$latest_tag"' "$ROOT/scripts/helderdns-update"
+grep -Fq 'downgrade geweigerd' "$ROOT/scripts/helderdns-update"
+grep -Fq 'write_progress succeeded complete 100' "$ROOT/scripts/helderdns-update"
+grep -Fq 'update_progress selftest 94' "$ROOT/scripts/install-lxc.sh"
+bash -n "$ROOT/scripts/helderdns-update"
+bash -n "$ROOT/scripts/install-lxc.sh"
 grep -Fq 'reset-login' "$ROOT/scripts/helderdns-menu-lxc"
 grep -Fq "pct exec \"\$id\" -- /usr/local/bin/helderdns reset-login" "$ROOT/scripts/helderdns-menu-proxmox"
 if grep -Eq 'pct (destroy|create)' "$ROOT/scripts/helderdns-update" "$ROOT/scripts/helderdns-menu-proxmox"; then echo 'maintenance menu must never recreate or destroy the LXC' >&2; exit 1; fi

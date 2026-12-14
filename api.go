@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"embed"
 	"encoding/csv"
@@ -60,6 +61,39 @@ func decode(r *http.Request, v any) error {
 	}
 	return nil
 }
+func browserExtensionOrigin(origin string) bool {
+	scheme, id, ok := strings.Cut(origin, "://")
+	if !ok || id == "" || strings.ContainsAny(id, "/?#@%\\ \t\r\n") {
+		return false
+	}
+	switch scheme {
+	case "chrome-extension":
+		if len(id) != 32 {
+			return false
+		}
+		for _, c := range id {
+			if c < 'a' || c > 'p' {
+				return false
+			}
+		}
+		return true
+	case "moz-extension":
+		if strings.HasPrefix(id, "{") && strings.HasSuffix(id, "}") {
+			id = strings.TrimSuffix(strings.TrimPrefix(id, "{"), "}")
+		}
+		if id == "" {
+			return false
+		}
+		for _, c := range id {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
 func validWebHost(host string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -73,7 +107,23 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-	csp := "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'"
+	extOrigin := browserExtensionOrigin(r.Header.Get("Origin"))
+	if extOrigin {
+		h.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+		h.Set("Vary", "Origin")
+	}
+	if r.Method == http.MethodOptions {
+		if extOrigin && strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-HelderDNS")
+			h.Set("Access-Control-Max-Age", "600")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	csp := "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'"
 	if !a.demo {
 		if !a.admin.allows(peer(r.RemoteAddr)) || !validWebHost(r.Host) {
 			http.Error(w, "Beheer niet toegestaan vanaf dit adres", 403)
@@ -110,10 +160,23 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, "methode niet toegestaan")
 		return
 	}
+	extensionToken := false
+	if !a.demo && extOrigin && apiTokenCredentialPresent(r) && r.Header.Get("Cookie") == "" {
+		_, role, ok := a.auth.apiTokenUser(r)
+		extensionToken = ok && role == "extension"
+	}
+	if extensionToken {
+		allowed := r.Method == http.MethodGet && slices.Contains([]string{"/api/extension/state", "/api/extension/check"}, path) || r.Method == http.MethodPost && slices.Contains([]string{"/api/rule", "/api/pause", "/api/refresh"}, path)
+		if !allowed {
+			fail(w, http.StatusForbidden, "dit extensietoken heeft geen toegang tot deze opdracht")
+			return
+		}
+	}
 	if r.Method == "POST" {
 		origin := r.Header.Get("Origin")
 		ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if r.Header.Get("X-HelderDNS") != "1" || ct != "application/json" || !a.demo && (origin != "" && origin != "https://"+r.Host || r.Header.Get("Sec-Fetch-Site") == "cross-site") {
+		badOrigin := origin != "" && origin != "https://"+r.Host && !extensionToken || r.Header.Get("Sec-Fetch-Site") == "cross-site" && !extensionToken
+		if r.Header.Get("X-HelderDNS") != "1" || ct != "application/json" || !a.demo && badOrigin {
 			fail(w, 403, "ongeldige herkomst")
 			return
 		}
@@ -126,7 +189,11 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	username, role := "demo", "admin"
 	if !a.demo {
 		var ok bool
-		username, role, ok = a.auth.sessionUser(r)
+		if extensionToken {
+			username, role, ok = a.auth.apiTokenUser(r)
+		} else {
+			username, role, ok = a.auth.sessionUser(r)
+		}
 		if !ok {
 			fail(w, 401, "log in om verder te gaan")
 			return
@@ -135,7 +202,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 403, "alleen een beheerder kan accounts bekijken")
 			return
 		}
-		if r.Method == "POST" && role != "admin" && !slices.Contains([]string{"/api/logout", "/api/password", "/api/totp/setup", "/api/totp/enable", "/api/totp/disable", "/api/discovery/scan"}, r.URL.Path) {
+		if r.Method == "POST" && role != "admin" && !extensionToken && !slices.Contains([]string{"/api/logout", "/api/password", "/api/totp/setup", "/api/totp/enable", "/api/totp/disable", "/api/discovery/scan"}, r.URL.Path) {
 			fail(w, 403, "alleen een beheerder kan deze wijziging uitvoeren")
 			return
 		}
@@ -151,6 +218,14 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.scanNetworkAPI(w, r)
 			return
 		}
+	}
+	if r.URL.Path == "/api/tokens" || r.URL.Path == "/api/tokens/revoke" {
+		if a.demo || role != "admin" || extensionToken {
+			fail(w, 403, "alleen een ingelogde beheerder kan extensietokens beheren")
+			return
+		}
+		a.manageAPITokens(w, r, username)
+		return
 	}
 	if r.Method == "GET" && r.URL.Path == "/api/block-ca.crt" {
 		if a.demo || role != "admin" {
@@ -198,9 +273,15 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mutate.Lock()
 	defer a.mutate.Unlock()
 	// A simultaneous password rotation or logout may have invalidated this session.
-	if !a.demo && !a.auth.session(r) {
+	if !a.demo && !extensionToken && !a.auth.session(r) {
 		fail(w, 401, "log in om verder te gaan")
 		return
+	}
+	if extensionToken {
+		if err := validateExtensionMutation(r); err != nil {
+			fail(w, http.StatusForbidden, err.Error())
+			return
+		}
 	}
 	if err := a.writeAPI(w, r); err != nil {
 		fail(w, 400, err.Error())
@@ -251,6 +332,79 @@ func (a *app) scanNetworkAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, 200, map[string]any{"scanned": scanned, "responded": len(devices), "devices": devices})
 }
+func (a *app) manageAPITokens(w http.ResponseWriter, r *http.Request, username string) {
+	if r.Method == http.MethodGet && r.URL.Path == "/api/tokens" {
+		jsonOut(w, http.StatusOK, a.auth.apiTokenSummaries())
+		return
+	}
+	if r.Method != http.MethodPost {
+		fail(w, http.StatusMethodNotAllowed, "methode niet toegestaan")
+		return
+	}
+	a.mutate.Lock()
+	defer a.mutate.Unlock()
+	if !a.auth.session(r) {
+		fail(w, http.StatusUnauthorized, "log opnieuw in")
+		return
+	}
+	if r.URL.Path == "/api/tokens" {
+		var input struct {
+			Name string `json:"name"`
+		}
+		if decode(r, &input) != nil {
+			fail(w, 400, "ongeldige invoer")
+			return
+		}
+		summary, secret, err := a.auth.createAPIToken(username, input.Name)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		jsonOut(w, http.StatusCreated, map[string]any{"token": secret, "item": summary})
+		return
+	}
+	var input struct {
+		ID string `json:"id"`
+	}
+	if decode(r, &input) != nil || !validAPITokenID(input.ID) {
+		fail(w, 400, "ongeldige token-id")
+		return
+	}
+	if err := a.auth.revokeAPIToken(input.ID); err != nil {
+		fail(w, 404, err.Error())
+		return
+	}
+	jsonOut(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func validateExtensionMutation(r *http.Request) error {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return errors.New("ongeldige invoer")
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	switch r.URL.Path {
+	case "/api/pause":
+		var input struct {
+			Minutes int `json:"minutes"`
+		}
+		if decode(r, &input) != nil || (input.Minutes != 0 && input.Minutes != 30) {
+			return errors.New("ongeldige extensie-pauzeduur")
+		}
+	case "/api/rule":
+		var rule Rule
+		if decode(r, &rule) != nil || rule.ID != "" || rule.Client != "" || !rule.Sub || (rule.Action != "block" && rule.Action != "allow") {
+			return errors.New("extensietokens mogen alleen domeinregels voor alle apparaten beheren")
+		}
+	default:
+		if len(strings.TrimSpace(string(body))) != 2 || strings.TrimSpace(string(body)) != "{}" {
+			return errors.New("ongeldige invoer")
+		}
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return nil
+}
+
 func (a *app) exportBackupAPI(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Password string `json:"password"`
@@ -388,6 +542,18 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 	var data any
 	var err error
 	switch r.URL.Path {
+	case "/api/update-progress":
+		data = a.updateProgress()
+	case "/api/extension/state":
+		p := a.cfg.cur.Load()
+		data = map[string]any{"version": version, "now": time.Now().Unix(), "pausedUntil": p.PausedUntil}
+	case "/api/extension/check":
+		domain, e := normalizeName(query.Get("domain"))
+		if e != nil {
+			fail(w, 400, e.Error())
+			return
+		}
+		data = a.cfg.cur.Load().check(domain, "")
 	case "/api/state":
 		p := a.cfg.cur.Load()
 		ips := localIPs()
@@ -409,7 +575,9 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 		if ca := a.getBlockCA(); ca != nil {
 			caFingerprint = ca.fingerprint()
 		}
-		data = map[string]any{"config": p.Config, "version": version, "buildCommit": buildCommit, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": a.busy.Load() || a.updating.Load() || len(a.refresh) > 0, "names": len(p.byName), "ips": ips, "portalIP": portalIP, "blockCAFingerprint": caFingerprint, "httpsPortalListening": a.blockTLSActive.Load(), "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "backup": a.backupStatus(), "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
+		update := a.updateProgress()
+		updating := a.busy.Load() || a.updating.Load() || len(a.refresh) > 0 || update.State == "queued" || update.State == "running"
+		data = map[string]any{"config": p.Config, "version": version, "buildCommit": buildCommit, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": updating, "updateProgress": update, "names": len(p.byName), "ips": ips, "portalIP": portalIP, "blockCAFingerprint": caFingerprint, "httpsPortalListening": a.blockTLSActive.Load(), "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "backup": a.backupStatus(), "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
 	case "/api/users":
 		if a.demo {
 			data = []accountSummary{}
@@ -422,7 +590,9 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 		if a.demo {
 			data = map[string]any{"disabled": true, "currentVersion": version}
 		} else {
-			data, err = a.checkGitHub(ctx)
+			checkCtx, checkCancel := context.WithTimeout(r.Context(), 25*time.Second)
+			defer checkCancel()
+			data, err = a.checkGitHub(checkCtx)
 		}
 	case "/api/stats":
 		data, err = a.hist.stats(ctx, f)
@@ -718,7 +888,7 @@ func first(v string) string {
 }
 func sendExtension(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="HelderDNS-Formulierwacht.zip"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="HelderDNS-Websitebeheer.zip"`)
 	z := zip.NewWriter(w)
 	defer z.Close()
 	entries, _ := files.ReadDir("extensie")

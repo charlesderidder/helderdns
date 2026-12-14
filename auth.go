@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base32"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -36,9 +37,13 @@ const (
 	sessionLength = 12 * time.Hour
 	iterations    = 600000
 	maxUsers      = 32
+	maxAPITokens  = 32
 )
 
 var usernamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{2,31}$`)
+var apiTokenIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
+
+func validAPITokenID(id string) bool { return apiTokenIDPattern.MatchString(id) }
 
 type credential struct {
 	Salt string `json:"salt"`
@@ -53,9 +58,23 @@ type account struct {
 	PendingTOTP  string     `json:"pendingTOTP,omitempty"`
 	LastTOTPStep int64      `json:"lastTOTPStep,omitempty"`
 }
+type apiToken struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Owner   string `json:"owner"`
+	Hash    string `json:"hash"`
+	Created int64  `json:"created"`
+}
+type apiTokenSummary struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Owner   string `json:"owner"`
+	Created int64  `json:"created"`
+}
 type authDatabase struct {
-	Version  int       `json:"version"`
-	Accounts []account `json:"accounts"`
+	Version   int        `json:"version"`
+	Accounts  []account  `json:"accounts"`
+	APITokens []apiToken `json:"apiTokens,omitempty"`
 }
 type accountSummary struct {
 	Username    string `json:"username"`
@@ -70,6 +89,7 @@ type auth struct {
 	path         string
 	mu           sync.Mutex
 	users        map[string]*account
+	apiTokens    map[string]apiToken
 	sessions     map[string]webSession
 	attempts     *limiter
 	totpAttempts *limiter
@@ -78,7 +98,7 @@ type auth struct {
 
 func validUsername(name string) bool { return usernamePattern.MatchString(name) }
 func newAuth(path string) *auth {
-	return &auth{path: path, users: map[string]*account{}, sessions: map[string]webSession{}, attempts: newLimiter(6, 1.0/30), totpAttempts: newLimiter(6, 1.0/10), dummy: credential{Salt: "helderdns-dummy-auth-salt", Hash: make([]byte, 32)}}
+	return &auth{path: path, users: map[string]*account{}, apiTokens: map[string]apiToken{}, sessions: map[string]webSession{}, attempts: newLimiter(6, 1.0/30), totpAttempts: newLimiter(6, 1.0/10), dummy: credential{Salt: "helderdns-dummy-auth-salt", Hash: make([]byte, 32)}}
 }
 func loadAuth(dir string) (*auth, error) {
 	a := newAuth(filepath.Join(dir, "beheer.json"))
@@ -102,6 +122,16 @@ func loadAuth(dir string) (*auth, error) {
 			}
 			copy := x
 			a.users[x.Username] = &copy
+		}
+		for _, t := range db.APITokens {
+			t.Owner = strings.ToLower(t.Owner)
+			if !validAPITokenID(t.ID) || !validUsername(t.Owner) || a.users[t.Owner] == nil || !cleanText(t.Name, 48) || len(t.Hash) != 64 || t.Created <= 0 || a.apiTokens[t.ID].ID != "" {
+				return nil, errors.New("ongeldig tokenbestand; herstel de aanmeldgegevens via de console")
+			}
+			if _, err := hex.DecodeString(t.Hash); err != nil {
+				return nil, errors.New("ongeldig tokenbestand; herstel de aanmeldgegevens via de console")
+			}
+			a.apiTokens[t.ID] = t
 		}
 		return a, nil
 	}
@@ -154,9 +184,12 @@ func generatePassword(dir string, force bool) error {
 }
 func randToken() string { return rand.Text() }
 func (a *auth) persistLocked() error {
-	db := authDatabase{Version: 1, Accounts: make([]account, 0, len(a.users))}
+	db := authDatabase{Version: 1, Accounts: make([]account, 0, len(a.users)), APITokens: make([]apiToken, 0, len(a.apiTokens))}
 	for _, u := range a.users {
 		db.Accounts = append(db.Accounts, *u)
+	}
+	for _, token := range a.apiTokens {
+		db.APITokens = append(db.APITokens, token)
 	}
 	return saveJSON(a.path, db)
 }
@@ -182,23 +215,96 @@ func matchesCredential(c credential, password string) bool {
 	return err == nil && subtle.ConstantTimeCompare(c.Hash, key) == 1
 }
 func (a *auth) sessionUser(r *http.Request) (string, string, bool) {
-	cookie, err := r.Cookie(cookieName)
-	if err != nil {
+	if cookie, err := r.Cookie(cookieName); err == nil {
+		a.mu.Lock()
+		s, ok := a.sessions[cookie.Value]
+		if ok && time.Now().Before(s.Expires) {
+			u := a.users[s.Username]
+			if u != nil {
+				a.mu.Unlock()
+				return s.Username, u.Role, true
+			}
+		}
+		delete(a.sessions, cookie.Value)
+		a.mu.Unlock()
+	}
+	return "", "", false
+}
+func apiTokenCredentialPresent(r *http.Request) bool {
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	return len(parts) == 2 && strings.EqualFold(parts[0], "Bearer")
+}
+func (a *auth) apiTokenUser(r *http.Request) (string, string, bool) {
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) > 256 {
 		return "", "", false
+	}
+	got := sha256.Sum256([]byte(parts[1]))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, token := range a.apiTokens {
+		stored, err := hex.DecodeString(token.Hash)
+		if err != nil || subtle.ConstantTimeCompare(got[:], stored) != 1 {
+			continue
+		}
+		owner := a.users[token.Owner]
+		if owner != nil && owner.Role == "admin" {
+			return token.Owner, "extension", true
+		}
+	}
+	return "", "", false
+}
+func (a *auth) createAPIToken(owner, name string) (apiTokenSummary, string, error) {
+	owner = strings.ToLower(owner)
+	name = strings.TrimSpace(name)
+	if name == "" || !cleanText(name, 48) {
+		return apiTokenSummary{}, "", errors.New("geef het token een naam van maximaal 48 tekens")
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	s, ok := a.sessions[cookie.Value]
-	if !ok || !time.Now().Before(s.Expires) {
-		delete(a.sessions, cookie.Value)
-		return "", "", false
+	user := a.users[owner]
+	if user == nil || user.Role != "admin" {
+		return apiTokenSummary{}, "", errors.New("alleen een beheerder kan een beheer-token aanmaken")
 	}
-	u := a.users[s.Username]
-	if u == nil {
-		delete(a.sessions, cookie.Value)
-		return "", "", false
+	if len(a.apiTokens) >= maxAPITokens {
+		return apiTokenSummary{}, "", errors.New("maximaal 32 actieve API-tokens")
 	}
-	return s.Username, u.Role, true
+	secret := "hdns_" + rand.Text() + rand.Text()
+	hash := sha256.Sum256([]byte(secret))
+	token := apiToken{ID: rand.Text(), Name: name, Owner: owner, Hash: hex.EncodeToString(hash[:]), Created: time.Now().Unix()}
+	for a.apiTokens[token.ID].ID != "" {
+		token.ID = rand.Text()
+	}
+	a.apiTokens[token.ID] = token
+	if err := a.persistLocked(); err != nil {
+		delete(a.apiTokens, token.ID)
+		return apiTokenSummary{}, "", err
+	}
+	return apiTokenSummary{ID: token.ID, Name: token.Name, Owner: token.Owner, Created: token.Created}, secret, nil
+}
+func (a *auth) apiTokenSummaries() []apiTokenSummary {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rows := make([]apiTokenSummary, 0, len(a.apiTokens))
+	for _, t := range a.apiTokens {
+		rows = append(rows, apiTokenSummary{ID: t.ID, Name: t.Name, Owner: t.Owner, Created: t.Created})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Created > rows[j].Created })
+	return rows
+}
+func (a *auth) revokeAPIToken(id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	token, ok := a.apiTokens[id]
+	if !ok {
+		return errors.New("token niet gevonden")
+	}
+	delete(a.apiTokens, id)
+	if err := a.persistLocked(); err != nil {
+		a.apiTokens[id] = token
+		return err
+	}
+	return nil
 }
 func (a *auth) session(r *http.Request) bool {
 	_, _, ok := a.sessionUser(r)
@@ -308,8 +414,18 @@ func (a *auth) deleteUser(username string) error {
 		return errors.New("het laatste beheeraccount kan niet worden verwijderd")
 	}
 	delete(a.users, username)
+	removedTokens := map[string]apiToken{}
+	for id, token := range a.apiTokens {
+		if token.Owner == username {
+			removedTokens[id] = token
+			delete(a.apiTokens, id)
+		}
+	}
 	if err := a.persistLocked(); err != nil {
 		a.users[username] = u
+		for id, token := range removedTokens {
+			a.apiTokens[id] = token
+		}
 		return err
 	}
 	a.revokeUserLocked(username)
@@ -338,8 +454,20 @@ func (a *auth) setRole(username, role string) error {
 	}
 	old := u.Role
 	u.Role = role
+	removedTokens := map[string]apiToken{}
+	if old == "admin" && role != "admin" {
+		for id, token := range a.apiTokens {
+			if token.Owner == username {
+				removedTokens[id] = token
+				delete(a.apiTokens, id)
+			}
+		}
+	}
 	if err := a.persistLocked(); err != nil {
 		u.Role = old
+		for id, token := range removedTokens {
+			a.apiTokens[id] = token
+		}
 		return err
 	}
 	a.revokeUserLocked(username)
@@ -513,8 +641,18 @@ func (a *auth) resetLogin(username string) (string, error) {
 	}
 	old := *u
 	u.Password, u.TOTPSecret, u.TOTPEnabled, u.PendingTOTP, u.LastTOTPStep = c, "", false, "", 0
+	removedTokens := map[string]apiToken{}
+	for id, token := range a.apiTokens {
+		if token.Owner == username {
+			removedTokens[id] = token
+			delete(a.apiTokens, id)
+		}
+	}
 	if err = a.persistLocked(); err != nil {
 		*u = old
+		for id, token := range removedTokens {
+			a.apiTokens[id] = token
+		}
 		return "", err
 	}
 	a.revokeUserLocked(username)

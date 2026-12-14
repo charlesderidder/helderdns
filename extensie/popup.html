@@ -1,70 +1,40 @@
 <!doctype html>
 <html lang="nl">
-  <meta charset="utf-8" /><title>Formulierwacht</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>HelderDNS</title>
   <style>
-    body {
-      width: 335px;
-      margin: 18px;
-      font: 13px/1.55 system-ui;
-      color: #182b3b;
-    }
-    h1 {
-      font-size: 19px;
-      letter-spacing: -0.6px;
-      margin: 0;
-    }
-    h1 span {
-      color: #008d70;
-    }
-    p,
-    small {
-      color: #576878;
-    }
-    ul {
-      max-height: 275px;
-      list-style: none;
-      overflow: auto;
-      padding: 0;
-    }
-    li {
-      padding: 9px 0;
-      border-top: 1px solid #e6eced;
-      overflow-wrap: anywhere;
-    }
-    b,
-    small {
-      display: block;
-    }
-    button,
-    a {
-      font: inherit;
-      font-weight: 600;
-      display: inline-block;
-      border: none;
-      background: #07856d;
-      color: #fff;
-      text-decoration: none;
-      padding: 8px 12px;
-      border-radius: 8px;
-      cursor: pointer;
-    }
-    button {
-      background: #f3f6f7;
-      color: #354654;
-      margin-left: 8px;
-    }
-    [hidden] {
-      display: none;
-    }
+    :root{font:14px/1.45 system-ui,sans-serif;color:#182b3b;background:#f5f7fa}body{width:350px;margin:0;padding:16px;box-sizing:border-box}header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}h1{font-size:19px;margin:0;letter-spacing:-.4px}h1 span{color:#008d70}.state{padding:9px 11px;border-radius:9px;background:#e8eef3;margin:10px 0}.state.good{background:#e5f6ed;color:#12623f}.state.warn{background:#fff3dc;color:#815200}.card{background:#fff;border:1px solid #e2e8ed;border-radius:12px;padding:12px;margin:10px 0}.label{display:block;font-weight:650;margin-bottom:6px}input{font:inherit;width:100%;box-sizing:border-box;padding:9px;border:1px solid #c9d3dd;border-radius:8px;margin-bottom:8px}button,a.button{font:inherit;font-weight:650;border:0;border-radius:8px;padding:9px 11px;background:#e9eef2;color:#203547;cursor:pointer;text-decoration:none;display:inline-block;box-sizing:border-box}button.primary,a.primary{background:#087f68;color:white}button.danger{background:#fff0ed;color:#8c2b20}.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}small,.muted{color:#5e6f7f;font-size:12px}.wide{width:100%;margin-top:7px}h2{font-size:15px;margin:0 0 9px}.toggle{display:flex;align-items:center;justify-content:space-between;gap:12px}.toggle input{width:20px;height:20px;margin:0}#message{min-height:18px;margin:8px 0 0;font-size:12px;color:#536476}ul{margin:8px 0;padding-left:18px;max-height:110px;overflow:auto}code{overflow-wrap:anywhere}.link{color:#086b59;font-weight:650}#reportRows{max-height:120px;overflow:auto}#reportRows li{padding:3px 0}
   </style>
-  <h1>Helder<span>DNS</span> · Formulierwacht</h1>
-  <p>
-    Een melding betekent dat er een onveilig wachtwoordformulier stond, niet dat er iets is ingevuld. Alleen
-    lokaal: domein, laatste dag (UTC) en reden.
-  </p>
-  <ul id="rows"></ul>
-  <a id="save" hidden download="formulierwacht.json">Rapport bewaren</a
-  ><button id="clear" hidden>Wis alles</button>
-  <p>Importeer het JSON-bestand in HelderDNS → Veiligheid → Formulieren. Houd het rapport privé.</p>
+</head>
+<body>
+  <header><h1>Helder<span>DNS</span></h1><a id="openOptions" class="link" href="#">Instellen</a></header>
+  <div id="connection" class="state">Verbinding controleren…</div>
+  <section class="card">
+    <h2>Deze website</h2>
+    <small>De HelderDNS-regel geldt voor alle DNS-typen en subdomeinen. Pas de domeinnaam aan om bijvoorbeeld facebook.com als geheel te blokkeren.</small>
+    <label class="label" for="domain">Domein</label>
+    <input id="domain" autocomplete="off" spellcheck="false" placeholder="voorbeeld.nl">
+    <div class="row"><button id="blockSite" class="primary">Blokkeren via DNS</button><button id="allowSite">Blokkering opheffen</button></div>
+  </section>
+  <section class="card">
+    <h2>Alleen op deze website</h2>
+    <label class="toggle"><span>Advertentie-elementen verbergen in deze browser<br><small>Geen DNS-wijziging; andere apparaten blijven ongemoeid.</small></span><input id="adToggle" type="checkbox"></label>
+    <small>Werkt op herkenbare advertentie-elementen in pagina’s. Dit is geen volledige netwerkfilter en sommige advertenties kunnen zichtbaar blijven.</small>
+  </section>
+  <section class="card">
+    <h2>HelderDNS</h2>
+    <div class="row"><button id="pause" class="danger">Bescherming pauzeren</button><button id="refresh">Blokkeerlijsten bijwerken</button></div>
+    <a id="dashboard" class="button primary wide" href="#">Volledig dashboard openen</a>
+  </section>
+  <section class="card">
+    <h2>Formulierwacht</h2>
+    <small>Lokale waarschuwingen op deze browser.</small>
+    <ul id="reportRows"><li>Nog geen meldingen.</li></ul>
+    <div class="row"><a id="saveReport" class="button" hidden download="helderdns-formulieren.json">Rapport bewaren</a><button id="clearReport" hidden>Wis meldingen</button></div>
+  </section>
+  <p id="message" role="status"></p>
   <script src="popup.js"></script>
+</body>
 </html>

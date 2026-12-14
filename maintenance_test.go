@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 func TestNumericVersionComparison(t *testing.T) {
@@ -15,6 +16,49 @@ func TestNumericVersionComparison(t *testing.T) {
 	}
 	if _, ok := numericVersion("main"); ok {
 		t.Fatal("branch name should not be treated as a version")
+	}
+}
+
+func TestStableTagMustMatchDeclaredSourceVersion(t *testing.T) {
+	if !stableTagMatchesSource("v1.7.3", "1.7.3") {
+		t.Fatal("matching release source rejected")
+	}
+	if stableTagMatchesSource("v1.7.3", "1.7.1") {
+		t.Fatal("mislabeled tag accepted as a release")
+	}
+	if stableTagMatchesSource("nightly", "1.7.3") {
+		t.Fatal("non-semver ref accepted")
+	}
+}
+
+func TestUpdateProgressPersistsAndRejectsCorruptState(t *testing.T) {
+	cfg, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{cfg: cfg}
+	want := updateProgress{State: "running", Phase: "compile", Progress: 62, Message: "Nieuwe binary compileren.", Target: "v1.7.3"}
+	if err := a.setUpdateProgress(want); err != nil {
+		t.Fatal(err)
+	}
+	got := a.updateProgress()
+	if got.State != want.State || got.Phase != want.Phase || got.Progress != want.Progress || got.Target != want.Target || got.UpdatedAt == 0 {
+		t.Fatalf("unexpected persisted progress: %#v", got)
+	}
+	if err := os.WriteFile(cfg.dir+"/update-status.json", []byte(`{"state":"running","progress":900}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got = a.updateProgress()
+	if got.State != "failed" {
+		t.Fatalf("invalid progress was not rejected: %#v", got)
+	}
+	stale := updateProgress{State: "running", Phase: "compile", Progress: 62, Message: "Compileren", Target: "main", UpdatedAt: time.Now().Add(-31 * time.Minute).Unix()}
+	if err := saveJSON(cfg.dir+"/update-status.json", stale); err != nil {
+		t.Fatal(err)
+	}
+	got = a.updateProgress()
+	if got.State != "failed" || got.Phase != "stale" {
+		t.Fatalf("stale updater status did not fail clearly: %#v", got)
 	}
 }
 

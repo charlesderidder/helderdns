@@ -81,6 +81,10 @@ func run() error {
 		fmt.Println(version)
 		return nil
 	}
+	if cmd == "build-commit" {
+		fmt.Println(buildCommit)
+		return nil
+	}
 	if cmd == "block-ca-fingerprint" {
 		certPath, _ := blockCAPaths(dir)
 		data, err := os.ReadFile(certPath)
@@ -171,7 +175,7 @@ func run() error {
 		}
 		defer os.RemoveAll(dir)
 	} else if cmd != "init" && cmd != "serve" {
-		return errors.New("gebruik: helderdns init | serve | check | users | reset-login <gebruikersnaam> | reset-password | block-ca-fingerprint | version | demo")
+		return errors.New("gebruik: helderdns init | serve | check | users | reset-login <gebruikersnaam> | reset-password | block-ca-fingerprint | version | build-commit | demo")
 	}
 	cfg, err := openStore(dir)
 	if err != nil {

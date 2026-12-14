@@ -82,6 +82,7 @@ const providers = {
 const pageFromURL = () =>
   Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : 'overzicht';
 const newFilter = () => ({ q: '', client: '', domain: '', type: '', status: '', page: 1 });
+let localRecordSort = 'ip';
 let page = pageFromURL(),
   f = newFilter(),
   period = '24h',
@@ -102,6 +103,16 @@ let showAllowed = true,
   showBlocked = true,
   githubState = null;
 const dialog = $('#modal');
+document.addEventListener('load', (event) => {
+  if (event.target instanceof HTMLImageElement && event.target.classList.contains('faviconImage')) event.target.classList.add('loaded');
+}, true);
+document.addEventListener('error', (event) => {
+  if (event.target instanceof HTMLImageElement && event.target.classList.contains('faviconImage')) event.target.remove();
+}, true);
+dialog.addEventListener('close', () => {
+  const secret = $('#extensionTokenSecret', dialog);
+  if (secret) secret.value = '';
+});
 const profile = (ip) => S.config.clients[ip] || {};
 const displayName = (ip) => profile(ip).name || ip;
 const paused = () => S.config.pausedUntil > S.now;
@@ -136,26 +147,25 @@ const empty = (title, body = '', icon = 'inbox', action = '') =>
 const titleRow = (title, action = '', icon = '') =>
   `<div class="panelHead"><h2>${icon ? ic(icon, 19) : ''}${esc(title)}</h2>${action}</div>`;
 const deviceIcon = (ip) => `<span class="deviceIcon">${ic(profile(ip).kind || 'monitor', 18)}</span>`;
-function favicon(domain) {
-  // Recognise a few common brands locally. Never send queried domains to a favicon service.
+function faviconFallback(domain) {
   const parts = domain.toLowerCase().split('.');
   let brand = parts.at(-2) || '';
-  const alias = {
-    icloud: 'apple',
-    ytimg: 'youtube',
-    gstatic: 'google',
-    googleapis: 'google',
-    whatsapp: 'whatsapp',
-    mozilla: 'firefox',
-  };
+  const alias = { icloud: 'apple', ytimg: 'youtube', gstatic: 'google', googleapis: 'google', whatsapp: 'whatsapp', mozilla: 'firefox' };
   if (Object.hasOwn(alias, brand)) brand = alias[brand];
-  if (brand === 'microsoft' || brand === 'windowsupdate')
-    return '<span class="favicon hasBrand"><svg viewBox="0 0 18 18" aria-hidden="true"><path fill="#F25022" d="M0 0h8.5v8.5H0z"/><path fill="#7FBA00" d="M9.5 0H18v8.5H9.5z"/><path fill="#00A4EF" d="M0 9.5h8.5V18H0z"/><path fill="#FFB900" d="M9.5 9.5H18V18H9.5z"/></svg></span>';
+  if (brand === 'microsoft' || brand === 'windowsupdate') return '<svg viewBox="0 0 18 18" aria-hidden="true"><path fill="#F25022" d="M0 0h8.5v8.5H0z"/><path fill="#7FBA00" d="M9.5 0H18v8.5H9.5z"/><path fill="#00A4EF" d="M0 9.5h8.5V18H0z"/><path fill="#FFB900" d="M9.5 9.5H18V18H9.5z"/></svg>';
   if (Object.hasOwn(brands, brand)) {
     const [color, path] = brands[brand];
-    return `<span class="favicon hasBrand"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#${brand === 'apple' ? '273141' : color}" d="${path}"/></svg></span>`;
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#${brand === 'apple' ? '273141' : color}" d="${path}"/></svg>`;
   }
-  return `<span class="favicon">${ic('globe', 16)}</span>`;
+  return ic('globe', 16);
+}
+function favicon(domain) {
+  const host = String(domain).toLowerCase();
+  const fallback = faviconFallback(host);
+  if (!/^[a-z0-9.-]{1,253}$/.test(host) || host.startsWith('.') || host.endsWith('.') || host.includes('..'))
+    return `<span class="favicon">${fallback}</span>`;
+  const src = `https://${host}/favicon.ico`;
+  return `<span class="favicon faviconRemote" title="Poging: https://${esc(host)}/favicon.ico"><span class="faviconFallback">${fallback}</span><img class="faviconImage" src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></span>`;
 }
 function deviceLink(ip, showIP = true) {
   return `<button type="button" class="cellBtn" data-action="device" data-key="${esc(ip)}" title="${esc(ip)}">${deviceIcon(ip)}<span class="truncate">${esc(displayName(ip))}${showIP && profile(ip).name ? `<small>${esc(ip)}</small>` : ''}</span></button>`;
@@ -305,7 +315,7 @@ function header() {
       iconBtn('refresh', 'refresh-cw', 'Nu vernieuwen', '', 'iconBtn', 16) +
       `<label class="period">${ic('calendar-days', 16)}<select id="range" aria-label="Periode">${opts(ranges, period)}</select>${ic('chevron-down', 15)}</label>`;
   if (overview() || page === 'domeinen')
-    actions += btn('block', 'plus', 'Domein blokkeren', 'primary', `data-key="${esc(f.domain)}"`);
+    actions += btn('block', 'plus', 'Domein blokkeren (alle DNS-typen)', 'primary', `data-key="${esc(f.domain)}"`);
   if (page === 'logboek')
     actions += `<a class="btn" href="/api/log.csv?${esc(params(f))}" title="Tot 20.000 laatste resultaten" download>${ic('download', 16)}CSV</a>`;
   if (page === 'apparaten')
@@ -669,7 +679,7 @@ function eventTable(g, short = false, risk = false) {
   const rows = lastEvents
     .map(
       (e, i) =>
-        `<tr><td class="nowrap"><button class="valueLink" data-action="event" data-index="${i}">${shortTime(e.at)}<small>${date(e.at)}</small></button></td><td>${domainLink(e.domain)}</td><td>${deviceLink(e.ip, false)}</td><td>${chip(e.type)}</td><td>${status(e.status)}</td>${short ? '' : `<td><span title="${esc(e.reason)}" class="host truncate muted smaller">${esc(e.reason)}</span><small>${esc(e.rcode)}</small></td>`}<td class="numeric right">${dec(e.us / 1000)} ms</td><td class="right nowrap">${iconBtn(e.status === 'blocked' ? 'allow' : 'block', e.status === 'blocked' ? 'shield-check' : 'ban', e.status === 'blocked' ? 'Domein toestaan' : 'Domein blokkeren', `data-key="${esc(e.domain)}" data-ip="${esc(e.ip)}"`, 'bare', 16)}${iconBtn('event', 'chevron-right', 'Verzoek bekijken', `data-index="${i}"`, 'bare tiny', 16)}</td></tr>`
+        `<tr><td class="nowrap"><button class="valueLink" data-action="event" data-index="${i}">${shortTime(e.at)}<small>${date(e.at)}</small></button></td><td>${domainLink(e.domain)}</td><td>${deviceLink(e.ip, false)}</td><td>${chip(e.type)}</td><td>${status(e.status)}</td>${short ? '' : `<td><span title="${esc(e.reason)}" class="host truncate muted smaller">${esc(e.reason)}</span><small>${esc(e.rcode)}</small></td>`}<td class="numeric right">${dec(e.us / 1000)} ms</td><td class="right nowrap">${iconBtn(e.status === 'blocked' ? 'allow' : 'block', e.status === 'blocked' ? 'shield-check' : 'ban', e.status === 'blocked' ? 'Domein toestaan' : 'Domein blokkeren voor alle DNS-recordtypen', `data-key="${esc(e.domain)}" data-ip="${esc(e.ip)}"`, 'bare', 16)}${iconBtn('event', 'chevron-right', 'Verzoek bekijken', `data-index="${i}"`, 'bare tiny', 16)}</td></tr>`
     )
     .join('');
   const heading = short
@@ -680,7 +690,7 @@ function eventTable(g, short = false, risk = false) {
           chip(num(g.total) + ' verzoeken', g.total ? 'red' : 'gray')
         )
       : '';
-  return `<section class="panel tablePanel events">${heading}${short ? '' : filters(risk ? 'risk' : 'log')}${rows ? table(['Tijd', 'Domein', 'Apparaat', 'Type', 'Status', ...(short ? [] : ['Bron / antwoord']), '>Duur', ''], rows) : risk ? empty('Geen meldingen in deze selectie', 'Dit zegt alleen iets over de ingeschakelde veiligheidslijsten.', 'shield-check') : missing(!short)}${short ? '' : pager(g)}</section>`;
+  return `<section class="panel tablePanel events">${heading}${short ? '' : filters(risk ? 'risk' : 'log')}${rows ? table(['Tijd', 'Domein', 'Apparaat', 'Type', 'Status', ...(short ? [] : ['Bron / antwoord']), '>Duur', ''], rows) : risk ? empty('Geen meldingen in deze selectie', 'Dit zegt alleen iets over de ingeschakelde veiligheidslijsten.', 'shield-check') : missing(!short)}${short ? '' : `<small class="faviconPrivacyNote">Favicons worden rechtstreeks vanaf <code>https://domein/favicon.ico</code> opgehaald in deze browser. De website ziet daardoor het IP-adres van de browser; er wordt geen referrer meegestuurd. Door DNS geblokkeerde hosts of sites zonder dit bestand tonen het lokale fallback-icoon.</small>${pager(g)}`}</section>`;
 }
 function groupTable(g, by) {
   const devices = by === 'client';
@@ -692,7 +702,7 @@ function groupTable(g, by) {
     <td class="numeric right">${num(x.unique)}</td>
     <td>${devices ? (profile(x.key).bypass ? chip('Uitgezonderd', 'yellow') : chip('Standaard', 'gray')) : x.risk ? chip('Veiligheidslijst', 'red') : '–'}</td>
     <td class="muted" title="${esc(stamp(x.last))}">${ago(x.last)}</td>
-    <td class="right">${iconBtn(devices ? 'edit-client' : 'block', devices ? 'pencil' : 'ban', devices ? 'Apparaat bewerken' : 'Domein blokkeren', `data-key="${esc(x.key)}" data-ip="${esc(f.client)}"`)}${iconBtn(devices ? 'device' : 'domain', 'chevron-right', 'Details', `data-key="${esc(x.key)}"`, 'bare tiny')}</td></tr>`
+    <td class="right">${iconBtn(devices ? 'edit-client' : 'block', devices ? 'pencil' : 'ban', devices ? 'Apparaat bewerken' : 'Domein blokkeren (alle DNS-typen)', `data-key="${esc(x.key)}" data-ip="${esc(f.client)}"`)}${iconBtn(devices ? 'device' : 'domain', 'chevron-right', 'Details', `data-key="${esc(x.key)}"`, 'bare tiny')}</td></tr>`
     )
     .join('');
   const head = titleRow(
@@ -757,7 +767,7 @@ function rules() {
       btn('rule', 'plus', 'Regel toevoegen', 'compact')
     ) +
     notice(
-      'Apparaatregels gaan voor algemene regels. Binnen een groep wint de meest specifieke naam. Handmatige regels gaan vóór blokkeerlijsten. Een nieuwe regel voor hetzelfde domein en apparaat vervangt de oude.'
+      'Een domeinregel geldt voor alle DNS-recordtypen, zoals A, AAAA en HTTPS/SVCB; maak daarvoor geen aparte regels. Apparaatregels gaan voor algemene regels. Binnen een groep wint de meest specifieke naam. Handmatige regels gaan vóór blokkeerlijsten. Een nieuwe regel voor hetzelfde domein en apparaat vervangt de oude.'
     )
   );
 }
@@ -873,12 +883,61 @@ function policyScheduleDialog(item = null) {
       dialog.close(); toast('Tijdschema opgeslagen.'); await load();
     });
 }
+function ipSortValue(raw) {
+  const ip = String(raw || '').toLowerCase();
+  const v4 = (value) => {
+    const octets = value.split('.');
+    if (octets.length !== 4 || octets.some((x) => !/^\d{1,3}$/.test(x) || Number(x) > 255)) return null;
+    return octets.reduce((n, x) => n * 256n + BigInt(Number(x)), 0n);
+  };
+  if (!ip.includes(':')) {
+    const value = v4(ip);
+    return value === null ? null : { family: 4, value };
+  }
+  let value = ip;
+  const dot = value.lastIndexOf('.');
+  if (dot >= 0) {
+    const colon = value.lastIndexOf(':');
+    const embedded = v4(value.slice(colon + 1));
+    if (embedded === null) return null;
+    const high = Number((embedded >> 16n) & 0xffffn).toString(16);
+    const low = Number(embedded & 0xffffn).toString(16);
+    value = value.slice(0, colon + 1) + high + ':' + low;
+  }
+  const halves = value.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const zeros = halves.length === 2 ? 8 - left.length - right.length : 0;
+  const groups = halves.length === 2 ? [...left, ...Array(zeros).fill('0'), ...right] : left;
+  if (groups.length !== 8 || groups.some((x) => !/^[0-9a-f]{1,4}$/.test(x))) return null;
+  return { family: 6, value: BigInt('0x' + groups.join('').padStart(32, '0')) };
+}
+function compareIP(a, b) {
+  const x = ipSortValue(a), y = ipSortValue(b);
+  if (!x || !y) return String(a).localeCompare(String(b), 'nl', { numeric: true });
+  if (x.family !== y.family) return x.family - y.family;
+  return x.value < y.value ? -1 : x.value > y.value ? 1 : 0;
+}
 function records() {
-  const rows = S.config.records.map(
+  const sortKey = ['host', 'type', 'ip'].includes(localRecordSort) ? localRecordSort : 'ip';
+  const compare = (a, b) => {
+    const aType = a.ip.includes(':') ? 'AAAA' : 'A';
+    const bType = b.ip.includes(':') ? 'AAAA' : 'A';
+    const host = a.domain.localeCompare(b.domain, 'nl', { sensitivity: 'base', numeric: true });
+    const type = aType.localeCompare(bType, 'nl');
+    const ip = compareIP(a.ip, b.ip);
+    if (sortKey === 'host') return host || type || ip;
+    if (sortKey === 'type') return type || ip || host;
+    return ip || type || host;
+  };
+  const rows = S.config.records.slice().sort(compare).map(
     (r) =>
       `<tr><td>${domainLink(r.domain)}</td><td>${chip(r.ip.includes(':') ? 'AAAA' : 'A')}</td><td class="numeric">${esc(r.ip)}</td><td class="right">${iconBtn('edit-record', 'pencil', 'IP-adres aanpassen', `data-key="${r.id}"`)}${remove('record', r.id, r.domain)}</td></tr>`
   );
+  const sortControl = `<section class="panel pad"><label class="field">Sorteren op<select id="localRecordSort">${opts({ ip: 'IP-adres (oplopend)', host: 'Hostnaam (A–Z)', type: 'Type' }, sortKey)}</select></label><small>IP-adressen worden numeriek gesorteerd; IPv4 staat vóór IPv6.</small></section>`;
   return (
+    sortControl +
     configTable(
       'Lokale records',
       ['Hostnaam', 'Type', 'IP-adres', ''],
@@ -892,11 +951,11 @@ function records() {
   );
 }
 function formsPanel() {
-  const steps = `<section class="panel pad stack">${titleRow('Formulierwacht', '', 'shield-alert')}<p class="smaller">Een wachtwoordveld op een HTTP-pagina of een formulier met een HTTP-bestemming is een risico. De optionele browserextensie waarschuwt je ter plaatse. Ze leest geen ingevulde gegevens en controleert niet of je iets verstuurt.</p>
+  const steps = `<section class="panel pad stack">${titleRow('HelderDNS-browserextensie', '', 'shield-alert')}<p class="smaller">De extensie laat je de huidige site via HelderDNS blokkeren of toestaan, advertentie-elementen alleen in deze browser verbergen, de filter pauzeren en blokkeerlijsten verversen. De knop ‘Volledig dashboard openen’ geeft toegang tot alle overige HelderDNS-instellingen. Formulierwacht blijft lokaal waarschuwingen tonen; ingevulde waarden worden niet gelezen.</p>
   <div class="actions"><a class="btn" href="/api/extensie.zip" download>${ic('download', 16)}Extensie downloaden</a>${btn('pick-report', 'file-up', 'Rapport openen', 'primary')}<input id="report" type="file" accept=".json,application/json" hidden></div>
-  <small>Het rapport wordt alleen in dit tabblad getoond, niet geüpload. Een melding bewijst geen aanmelding of datalek.</small></section>`;
+  <small>De token heeft volledige beheerdersrechten en wordt alleen lokaal in je browserprofiel bewaard. Je kunt hem later intrekken via Instellingen → Browserextensie-token. Advertentieverberging vraagt aparte browsermachtiging per host en verbergt herkenbare elementen; dit is geen volledige netwerkfilter.</small></section>`;
   const help = notice(
-    `<b>Zo werkt het in Chrome of Edge</b><ol><li>Pak de extensie uit. Open <code>chrome://extensions</code> of <code>edge://extensions</code>.</li><li>Zet de ontwikkelaarsmodus aan, kies ‘Uitgepakte extensie laden’ en selecteer de map met manifest.json. Gebruik alleen je eigen browser of vraag expliciete toestemming.</li><li>Open de extensie en kies ‘Rapport bewaren’. Open dat JSON-bestand hier. Wis de lokale meldingen en het bestand wanneer je klaar bent.</li></ol>`
+    `<b>Installeren in Chrome of Edge</b><ol><li>Pak de zip uit. Open <code>chrome://extensions</code> of <code>edge://extensions</code> en zet Ontwikkelaarsmodus aan.</li><li>Kies ‘Uitgepakte extensie laden’ en selecteer de map met het Chrome-bestand <code>manifest.json</code>.</li><li>Open de extensie → Instellen. Maak eerst via Instellingen → Browserextensie-token een token; voer daarna het HTTPS-dashboardadres en de token in. Controleer het certificaat voordat je verbindt.</li></ol><b>Firefox</b><ol><li>Pak de zip uit. Maak een kopie van de map en vervang daarin <code>manifest.json</code> door <code>manifest.firefox.json</code>, hernoemd naar <code>manifest.json</code>.</li><li>Laad die map tijdelijk via <code>about:debugging#/runtime/this-firefox</code> → ‘Tijdelijke add-on laden’. Voor blijvend gebruik moet de Firefox-add-on worden ondertekend.</li><li>Stel dashboardadres en extensietoken in via Instellen. De site-advertentiefilter vraagt per host toestemming.</li></ol><p>Het JSON-rapport wordt alleen lokaal bewaard en hier in dit tabblad geopend; het wordt niet geüpload.</p>`
   );
   if (!report) return steps + help;
   const rows = report.map(
@@ -950,36 +1009,70 @@ async function accountPanel() {
   </section>`;
   return twoFactor + manager;
 }
+function extensionTokenPanel(tokens) {
+  const rows = tokens.map((t) => `<tr><td>${esc(t.name)}<small>${esc(t.owner)} · ${stamp(t.created)}</small></td><td class="right">${iconBtn('revoke-api-token', 'trash-2', 'Extensietoken intrekken', `data-key="${esc(t.id)}" data-name="${esc(t.name)}"`)}</td></tr>`).join('');
+  return `<section class="panel pad stack">${titleRow('Browserextensie-token', '', 'puzzle')}
+    <p class="smaller">Maak een aparte API-sleutel voor de HelderDNS-extensie. De sleutel is beperkt tot status/controle, domeinregels, filter pauzeren en blokkeerlijsten verversen. Hij kan geen accounts, instellingen, lokale records of beleidsprofielen beheren. De sleutel wordt alleen bij aanmaken getoond. Bewaar hem alleen in je eigen browser; trek hem hier in als je de extensie verwijdert of de browser kwijtraakt.</p>
+    ${rows ? `<div class="tableWrap"><table><thead><tr><th>Token</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : empty('Nog geen extensietokens')}
+    ${btn('create-api-token', 'key-round', 'Extensietoken maken', 'primary')}
+  </section>`;
+}
+function createExtensionTokenDialog() {
+  modal(
+    'Extensietoken maken',
+    '<p>De sleutel is beperkt tot de extensiefuncties; hij geeft geen toegang tot accounts, instellingen, lokale records of beleidsprofielen. De geheime sleutel wordt na aanmaken één keer getoond. Bewaar hem alleen in je eigen browserprofiel.</p><label class="field">Naam<input name="name" required maxlength="48" placeholder="Bijv. Firefox laptop"></label>',
+    'Token aanmaken',
+    async (x) => {
+      const result = await request('tokens', { name: x.name });
+      dialog.close();
+      await load();
+      modal(
+        'Kopieer het token nu',
+        `<p>Dit is de enige keer dat de geheime sleutel wordt getoond. Plak hem in de instellingen van de HelderDNS-extensie. Sluit dit venster pas nadat je hem hebt opgeslagen.</p><label class="field">API-token<textarea id="extensionTokenSecret" readonly rows="4" spellcheck="false">${esc(result.token)}</textarea></label>${btn('copy-api-token', 'copy', 'Token kopiëren')}`,
+        'Klaar',
+        async () => { dialog.close(); },
+        'primary'
+      );
+    }
+  );
+}
+function updateProgressMarkup(progress = { state: 'idle' }) {
+  if (!progress.state || progress.state === 'idle') return '';
+  const value = Math.max(0, Math.min(100, Number(progress.progress) || 0));
+  const failed = progress.state === 'failed', succeeded = progress.state === 'succeeded';
+  return `<section class="panel pad stack updateProgressPanel"><div class="feedName"><h3>${failed ? 'Update mislukt' : succeeded ? 'Update afgerond' : 'GitHub-update in uitvoering'}</h3>${chip(`${value}%`, failed ? 'red' : succeeded ? 'green' : 'blue')}</div><progress class="updateProgressBar" max="100" value="${value}"></progress><small>De balk volgt updatefasen; compileren kan binnen een fase even stil lijken te staan.</small><p>${esc(progress.message || 'Status wordt opgehaald…')}</p><small>Fase: ${esc(progress.phase || 'onbekend')}${progress.target ? ` · bron: ${esc(progress.target)}` : ''}${progress.updatedAt ? ` · bijgewerkt ${stamp(progress.updatedAt)}` : ''}</small>${failed ? '<small>Bekijk in de LXC: <code>journalctl -u helderdns-update.service</code> en <code>journalctl -u helderdns -n 50</code>.</small>' : ''}</section>`;
+}
 function maintenancePanel() {
   const b = S.backup || {};
   const gh = githubState;
-  const latestTagIsInstalled = gh?.latestTag && String(gh.latestTag).replace(/^v/, '') === String(S.version).replace(/^v/, '');
   let checkText = 'Nog niet gecontroleerd.';
   if (gh?.disabled) checkText = 'Uitgeschakeld in de demo.';
   else if (gh) {
-    const conclusion = gh.tagUpdateAvailable
-      ? 'nieuwere stabiele tag beschikbaar'
-      : gh.mainUpdateAvailable
+    const conclusion = gh.tagVersionMismatch
+      ? `tagbron is niet versiezuiver (${esc(gh.latestTag || '')} bevat v${esc(gh.tagSourceVersion || 'onbekend')})`
+      : gh.tagUpdateAvailable
+        ? 'nieuwere stabiele tag beschikbaar'
+        : gh.mainUpdateAvailable
         ? gh.commitComparable ? 'GitHub-main bevat een andere commit' : 'nieuwere versie op GitHub main'
-        : latestTagIsInstalled
-          ? 'je draait deze tagversie al'
-          : gh.latestTag
-            ? 'tag is niet nieuwer dan de geïnstalleerde versie'
-            : gh.installedCommit === 'unknown'
-              ? 'build-commit onbekend; vergelijking op versietekst'
-              : gh.versionRecognized ? 'geen nieuwere versie gevonden' : 'versie niet herkend; GitHub-update blijft mogelijk';
-    checkText = `Gecontroleerd ${stamp(gh.checkedAt)} · GitHub-tag ${gh.latestTag ? `${esc(gh.latestTag)}${gh.tagCommit ? ` (${esc(gh.tagCommit)})` : ''}` : 'geen stabiele tag gevonden'} · main ${gh.commit ? esc(gh.commit) : ''}${gh.commitDate ? ` · ${esc(new Date(gh.commitDate).toLocaleString('nl-NL'))}` : ''}${gh.githubVersion ? ` · versie main ${esc(gh.githubVersion)}` : ''} · ${conclusion}`;
+        : gh.versionRecognized
+          ? `Je hebt de laatste versie al (v${esc(S.version)}).`
+          : gh.installedCommit === 'unknown'
+            ? 'build-commit onbekend; versie niet te vergelijken'
+            : 'versie niet herkend; GitHub-update blijft mogelijk';
+    checkText = `Gecontroleerd ${stamp(gh.checkedAt)} · lokaal v${esc(gh.currentVersion || S.version)} (${gh.installedCommit && gh.installedCommit !== 'unknown' ? esc(gh.installedCommit) : 'commit onbekend'}) · GitHub-tag ${gh.latestTag ? `${esc(gh.latestTag)}${gh.tagCommit ? ` (${esc(gh.tagCommit)})` : ''}` : 'geen stabiele tag gevonden'}${gh.tagSourceVersion ? ` · bronversie tag v${esc(gh.tagSourceVersion)}` : ''} · main ${gh.commit ? esc(gh.commit) : ''}${gh.commitDate ? ` · ${esc(new Date(gh.commitDate).toLocaleString('nl-NL'))}` : ''}${gh.githubVersion ? ` · versie main v${esc(gh.githubVersion)}` : ''} · ${conclusion}`;
   }
+  const progressPanel = updateProgressMarkup(S.updateProgress);
+  const updateButton = btn('github-update', 'download', 'GitHub-update uitvoeren', gh?.updateAvailable ? 'primary' : '', disabled(S.updating));
   const controls = S.demo
     ? notice('Updatecontrole en bijwerken zijn uitgeschakeld in deze demo.')
     : S.user.role === 'admin'
-      ? `<div class="actions">${btn('github-check', 'refresh-cw', 'Controleer GitHub')}${btn('github-update', 'download', 'Nu via GitHub bijwerken', 'primary')}</div>`
+      ? `<div class="actions">${btn('github-check', 'refresh-cw', 'Controleer GitHub')}${updateButton}</div>`
       : notice('Alleen een beheerder kan GitHub controleren of bijwerken.');
   return `<section class="panel pad stack">${titleRow('Systeemstatus & herstel', chip('v' + esc(S.version), 'blue'), 'server')}
-    <div class="three">${mini('server', 'blue', 'Geïnstalleerde versie', 'v' + esc(S.version))}${mini('github', 'violet', 'GitHub-controle', gh?.tagUpdateAvailable ? 'Nieuwere tag' : gh?.mainUpdateAvailable ? 'Main wijkt af' : gh ? 'Gecontroleerd' : 'Nog niet gecontroleerd')}${mini('hard-drive', 'green', 'Configuratieback-up', b.lastCreated ? stamp(b.lastCreated) : 'Nog niet gemaakt')}</div>
+    <div class="three">${mini('server', 'blue', 'Geïnstalleerde versie', 'v' + esc(S.version))}${mini('github', 'violet', 'GitHub-controle', gh?.tagVersionMismatch ? 'Tagversie klopt niet' : gh?.tagUpdateAvailable ? 'Nieuwere tag' : gh?.mainUpdateAvailable ? 'Main wijkt af' : gh ? 'Gecontroleerd' : 'Nog niet gecontroleerd')}${mini('hard-drive', 'green', 'Configuratieback-up', b.lastCreated ? stamp(b.lastCreated) : 'Nog niet gemaakt')}</div>
     <p class="smaller" id="githubStatus">${checkText}</p>
-    ${controls}
-    <small>De controle vergelijkt de nieuwste stabiele versie-tag op GitHub met de geïnstalleerde versie en toont daarnaast de actuele main-commit. De knop “Nu via GitHub bijwerken” installeert een nieuwere versie-tag als die bestaat; anders haalt hij altijd GitHub main op, ook als de versie onbekend is of de controle geen update aanwijst. Als de gekozen tag/main achterloopt op deze installatie kan dit een downgrade zijn: maak eerst een back-up en controleer de commit. De update voert de GitHub-installer als root uit, herstart HelderDNS en bewaart de configuratie. DNS kan tijdelijk onderbroken zijn; bij een mislukte upgrade probeert de installer de vorige binary terug te zetten.</small>
+    ${controls}<div id="updateProgressSlot">${progressPanel}</div>
+    <small>Een stabiele tag wordt alleen als release aangeboden als de broncodeversie in die tag overeenkomt met de tagnaam. Een verkeerd gelabelde tag wordt gemeld in plaats van als geslaagde update te worden voorgesteld. De updatehelper voorkomt een automatische downgrade, toont elke fase hieronder en bewaart de configuratie. De service wordt herstart; DNS kan tijdens die korte herstart onderbroken zijn. Bij een mislukte upgrade zet de installer de vorige binary en service terug. De knop blijft beschikbaar als geforceerde GitHub-controle, ook als de versieherkenning faalt.</small>
     <div class="divider"></div>${titleRow('Back-upstatus', '', 'hard-drive')}
     <p>Laatste back-up gegenereerd: <b>${b.lastCreated ? stamp(b.lastCreated) : 'nog niet'}</b>. Laatste configuratieherstel: <b>${b.lastRestored ? stamp(b.lastRestored) : 'nog niet'}</b>.</p>
     <small>Deze status registreert het aanmaken op deze installatie; HelderDNS kan niet controleren of je het gedownloade bestand veilig buiten de LXC hebt bewaard. Maak vóór een update een versleutelde configuratieback-up en bewaar het wachtwoord apart.</small>
@@ -994,6 +1087,7 @@ async function settings() {
     <div>${pair('HelderDNS', 'v' + esc(S.version))}${pair('IP-adres', S.ips.map((ip) => esc(ip)).join('<br>') || '–')}${pair('Upstream', esc(S.upstream))}${pair('Cache', num(S.cache) + ' / 8.192')}${pair('Gestart', stamp(S.started))}${pair('Gemiste logregels', num(S.dropped))}</div></section>`;
   if (!S.demo && S.user.role !== 'admin')
     return `<div class="optionsGrid"><div class="stack">${auth}</div><div class="stack">${info}${notice('Dit account heeft alleen-lezen toegang. Vraag een beheerder om wijzigingen in DNS, filters of accounts.')}</div></div>`;
+  const extensionTokens = S.demo ? '' : extensionTokenPanel(await get('tokens'));
   const dns = `<form id="settings" class="panel pad stack">${titleRow('DNS en filtering', '', 'globe')}
     <label class="field">Upstream DNS-server<select id="upstream" name="upstream">${opts(providers, cfg.upstream)}</select><small>DNS-over-TLS versleutelt de verbinding met de gekozen provider. Daarvoor moet TCP-poort 853 naar buiten open zijn.</small></label>
     <label class="field" id="customField" ${cfg.upstream === 'custom' ? '' : 'hidden'}>IP-adres van de DNS-server<input name="custom" placeholder="192.168.178.2" value="${esc(cfg.custom)}" ${cfg.upstream === 'custom' ? 'required' : ''}><small>Gebruik geen adres dat weer naar HelderDNS doorstuurt.</small></label>
@@ -1017,7 +1111,7 @@ async function settings() {
   const tools = `<section class="panel pad stack">${titleRow('Beheer', '', 'settings-2')}<div class="actions">${btn('cache', 'rotate-ccw', 'Cache legen')}${btn('clear', 'trash-2', 'Logboek wissen', 'danger')}</div><div class="divider"></div>${backup}
     ${S.demo ? notice('Voorbeeldomgeving zonder DNS-dienst of echte accounts. Wijzigingen zijn tijdelijk. Gebruik geen privégegevens.') : ''}
     <p>Op de MikroTik: geef bij <b>IP → DHCP Server → Networks</b> het vaste IP-adres van HelderDNS op als enige DNS-server voor de clients. Zie <b>installatie.md</b> voor IPv6, updates en herstel.</p></section>`;
-  return `<div class="optionsGrid">${dns}<div class="stack">${info}${tools}${auth}</div></div>`;
+  return `<div class="optionsGrid">${dns}<div class="stack">${info}${extensionTokens}${tools}${auth}</div></div>`;
 }
 async function renderPage() {
   if (['domeinen', 'logboek', 'veiligheid', 'beleid'].includes(page) && !reportsTab()) {
@@ -1193,7 +1287,7 @@ function ruleDialog(action = 'block', domain = '', ip = '', old = null) {
       `<label class="field">Actie<select name="action">${choices}</select></label>` +
       ipField(ip, !!old) +
       `<label class="checkboxLine"><input type="checkbox" name="sub" ${checked(old ? old.sub : true)}>Ook toepassen op subdomeinen</label>` +
-      '<small>Een bestaande regel voor dezelfde naam en hetzelfde apparaat wordt vervangen. Het apparaat kan nog een eerder DNS-antwoord in de cache hebben.</small>',
+      '<small>Deze ene domeinregel geldt voor alle DNS-recordtypen, waaronder A, AAAA en HTTPS/SVCB; je hoeft geen aparte type-regels te maken. Met “Ook toepassen op subdomeinen” blokkeer je ook namen zoals www.facebook.com. Kom je vanuit het logboek, dan staat het bron-IP alvast ingevuld: wis dat veld om de regel voor alle apparaten te laten gelden. Een bestaande regel voor dezelfde naam en hetzelfde apparaat wordt vervangen. DNS-caches op clients kunnen nog even een eerder antwoord bevatten.</small>',
     'Regel opslaan',
     (x) => commit('rule', { ...x, sub: !!x.sub }, 'Filterregel opgeslagen.')
   );
@@ -1570,6 +1664,24 @@ document.addEventListener('click', async (e) => {
       case 'add-list':
         addListDialog();
         break;
+      case 'create-api-token':
+        createExtensionTokenDialog();
+        break;
+      case 'revoke-api-token':
+        confirmAction('Extensietoken intrekken?', `De extensie <b>${esc(name)}</b> kan daarna niet meer met HelderDNS verbinden.`, 'Intrekken', async () => {
+          await request('tokens/revoke', { id: key });
+          dialog.close();
+          toast('Extensietoken ingetrokken.');
+          await load();
+        });
+        break;
+      case 'copy-api-token': {
+        const secret = $('#extensionTokenSecret', dialog)?.value;
+        if (!secret) throw Error('Het token is niet meer beschikbaar; maak een nieuw token.');
+        await navigator.clipboard.writeText(secret);
+        toast('Token gekopieerd.');
+        break;
+      }
       case 'github-check':
         githubState = await get('github-check');
         await load();
@@ -1578,8 +1690,14 @@ document.addEventListener('click', async (e) => {
       case 'github-update':
         if (S.demo) { toast('Bijwerken is uitgeschakeld in de demo.', true); break; }
         button.disabled = true;
-        await request('update', {});
-        toast('Bijwerken vanaf GitHub main gestart. De dienst kan kort opnieuw starten.');
+        try {
+          await request('update', {});
+        } catch (err) {
+          await load(true);
+          throw err;
+        }
+        await load(true);
+        toast('GitHub-update gestart. Volg de fasen en voortgang hieronder; tijdens de herstart kan het dashboard kort niet bereikbaar zijn.');
         break;
       case 'update-lists':
         if (S.demo) toast('De demo gebruikt vaste voorbeeldlijsten.');
@@ -1676,6 +1794,10 @@ document.addEventListener('change', async (e) => {
     if (el.id === 'range') {
       period = el.value;
       f.page = 1;
+      await load();
+    }
+    if (el.id === 'localRecordSort') {
+      localRecordSort = el.value;
       await load();
     }
     if (el.dataset.filter) {
@@ -1785,6 +1907,18 @@ setInterval(() => {
   )
     load(true);
 }, 12000);
+setInterval(() => {
+  if (!S || pending || dialog.open || document.hidden || insidePlot || document.body.classList.contains('menuOpen') || document.activeElement?.matches('input,select')) return;
+  if (!['queued', 'running'].includes(S.updateProgress?.state)) return;
+  request('update-progress').then((progress) => {
+    S.updateProgress = progress;
+    const active = ['queued', 'running'].includes(progress.state);
+    const slot = $('#updateProgressSlot');
+    if (slot) slot.innerHTML = updateProgressMarkup(progress);
+    const button = $('[data-action="github-update"]');
+    if (button) button.disabled = active;
+  }).catch(() => {});
+}, 2000);
 setInterval(() => {
   if (!S || !paused() || pending) return;
   if (S.config.pausedUntil <= Math.floor(Date.now() / 1000) && !dialog.open) {

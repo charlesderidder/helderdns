@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>HelderDNS-extensie instellen</title>
+  <style>
+    body{max-width:660px;margin:40px auto;padding:0 18px;font:15px/1.55 system-ui,sans-serif;color:#182b3b;background:#f5f7fa}main{background:#fff;border:1px solid #e0e7ed;border-radius:16px;padding:24px}h1{margin:0 0 8px}p,small{color:#596b7b}label{display:block;font-weight:650;margin:16px 0 6px}input{box-sizing:border-box;width:100%;padding:11px;border:1px solid #c7d2dc;border-radius:9px;font:inherit}button,a.button{display:inline-block;margin:16px 8px 0 0;border:0;border-radius:9px;padding:10px 15px;background:#087f68;color:white;font:inherit;font-weight:650;text-decoration:none;cursor:pointer}a.button{background:#e9eff3;color:#263a4b}.notice{padding:12px;background:#eff5f8;border-radius:10px}.warn{color:#9a331f}code{overflow-wrap:anywhere}#status{min-height:1.5em}
+  </style>
+</head>
+<body>
+<main>
+  <h1>HelderDNS-extensie instellen</h1>
+  <p>Verbind met je eigen HelderDNS-installatie. Het extensietoken wordt lokaal in dit browserprofiel bewaard. Het kan alleen de extensie-API gebruiken voor status/controle, domeinregels, pauzeren en lijstverversing.</p>
+  <div class="notice"><b>Voorbereiding</b><ol><li>Open HelderDNS → Instellingen → Browserextensie-token en maak een aparte token aan.</li><li>Open eerst het HTTPS-dashboard en controleer de certificaatwaarschuwing/vingerafdruk. Accepteer geen onbekend certificaat.</li><li>Plak de dashboardbasis en token hieronder. De token is beperkt tot extensiefuncties en kan geen accounts, DNS-instellingen, lokale records of beleidsprofielen beheren. Je kunt hem later vanuit Instellingen intrekken.</li></ol></div>
+  <form id="settings">
+    <label for="server">HelderDNS-dashboard</label>
+    <input id="server" type="url" required placeholder="https://192.168.178.10:8443" autocomplete="url">
+    <label for="token">Extensietoken</label>
+    <input id="token" type="password" required autocomplete="off" spellcheck="false" placeholder="hdns_…">
+    <button type="submit">Verbinding controleren en opslaan</button>
+    <a id="dashboard" class="button" href="#" target="_blank" rel="noreferrer">Dashboard openen</a>
+  </form>
+  <p id="status" role="status"></p>
+  <p><small>Formulierwacht controleert op HTTP/HTTPS-pagina’s alleen of wachtwoordvelden en onveilige formulierbestemmingen voorkomen; hij leest geen ingevulde waarden en verstuurt geen rapporten. Voor per-site-advertentieverberging vraagt de browser extra machtiging alleen voor die host. Dat filter verbergt herkenbare elementen in de browser; het verwijdert niet al het advertentieverkeer. Gebruik DNS-blokkeerlijsten voor netwerkbrede filtering.</small></p>
+</main>
+<script src="options.js"></script>
+</body>
+</html>

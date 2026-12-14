@@ -11,12 +11,25 @@ UNIT=/etc/systemd/system/helderdns.service
 ENVFILE=/etc/default/helderdns
 BUILD=''; BACKUP=''; SWITCH=0; RUNNING=0
 say() { printf '\n  [HelderDNS] %s\n' "$*"; }
+update_progress() {
+    [[ -n ${HD_UPDATE_STATUS_FILE:-} && -d $DATA && $(id -u helderdns 2>/dev/null || true) =~ ^[0-9]+$ ]] || return 0
+    local phase=$1 progress=$2 message=$3 target=${HD_REF:-latest} tmp
+    [[ $target =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]] || target=unknown
+    tmp=$(mktemp "$DATA/.update-status.XXXXXXXX") || return 0
+    printf '{"state":"running","phase":"%s","progress":%s,"message":"%s","target":"%s","updatedAt":%s}\n' "$phase" "$progress" "$message" "$target" "$(date +%s)" > "$tmp"
+    if chown helderdns:helderdns "$tmp" && chmod 0644 "$tmp" && mv -f -- "$tmp" "$HD_UPDATE_STATUS_FILE"; then
+        :
+    else
+        rm -f -- "$tmp"
+    fi
+}
 die() { printf '\n  Fout: %s\n' "$*" >&2; exit 1; }
 as_service() { (cd / && runuser -u helderdns -- env -i PATH="$PATH" HOME="$DATA" "$BIN" "$@"); }
 cleanup() {
     local rc=$?
     set +e
     if ((rc!=0 && SWITCH==1)); then
+        update_progress rollback 90 'Nieuwe dienst niet gestart; vorige binary en service worden teruggezet.'
         printf '\n  Nieuwe dienst niet gestart. Controleer: journalctl -u helderdns -n 50\n' >&2
         systemctl stop helderdns.service >/dev/null 2>&1
         if [[ -s $BACKUP/old-bin && -s $BACKUP/old-unit ]]; then
@@ -44,6 +57,7 @@ main() {
     exec 8>/run/helderdns-setup.lock
     flock -n 8 || die 'Er loopt al een installatie in deze LXC.'
     trap cleanup EXIT
+    update_progress dependencies 48 'Controleren en installeren van benodigde Debian-pakketten.'
     say 'Installeer de Debian-pakketten in de LXC.'
     apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update || die 'apt-get update is mislukt. Controleer DNS, default route, firewall en tijd in de LXC.'
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
@@ -68,12 +82,14 @@ main() {
     fi
     [[ ${HD_BUILD_COMMIT:-} =~ ^[0-9a-f]{40}$ ]] || HD_BUILD_COMMIT=unknown
     local ldflags="-s -w -X main.buildCommit=$HD_BUILD_COMMIT"
+    update_progress compile 62 'Nieuwe binary compileren en Go-modules verifiëren.'
     say 'Compileer de vastgelegde Go-versies zonder rootrechten. Dit kan enkele minuten duren.'
     cp -R "$DIR"/go.mod "$DIR"/go.sum "$DIR"/*.go "$DIR"/web "$DIR"/extensie "$BUILD/"
     chown -R nobody:nogroup "$BUILD"
+    # shellcheck disable=SC2016 # The inner shell deliberately expands LDFLAGS from env.
     (cd "$BUILD" && runuser -u nobody -- env -i HOME="$BUILD" PATH=/usr/bin:/bin GOTOOLCHAIN=local \
         GOPROXY=https://proxy.golang.org GOFLAGS=-modcacherw CGO_ENABLED=1 GOMAXPROCS=2 GOMEMLIMIT=750MiB \
-        bash -ec 'go build -buildvcs=false -mod=readonly -trimpath -tags libsqlite3 -ldflags="$ldflags" -o ./helderdns . && go mod verify')
+        LDFLAGS="$ldflags" bash -ec 'go build -buildvcs=false -mod=readonly -trimpath -tags libsqlite3 -ldflags="$LDFLAGS" -o ./helderdns . && go mod verify')
     cmp -s "$DIR/go.sum" "$BUILD/go.sum" || die 'Go-controlebestand onverwacht veranderd.'
     if [[ ! -e $ENVFILE ]]; then
         {
@@ -83,6 +99,7 @@ main() {
             if [[ -n ${HD_BLOCK_IP:-} ]]; then printf 'HD_BLOCK_IP=%s\n' "$HD_BLOCK_IP"; fi
         } > "$ENVFILE"
     fi
+    update_progress install 80 'Nieuwe binary en systemd-service installeren.'
     say 'Installeer de dienst, beheerlogin en het HTTPS-certificaat.'
     if [[ -s $BIN ]]; then cp -p "$BIN" "$BACKUP/old-bin"; fi
     if [[ -s $UNIT ]]; then cp -p "$UNIT" "$BACKUP/old-unit"; fi
@@ -93,7 +110,9 @@ main() {
     install -o root -g root -m 0644 "$DIR/scripts/helderdns.service" "$UNIT"
     as_service init > "$BACKUP/first"
     systemctl daemon-reload
+    update_progress restart 88 'HelderDNS-service herstarten en opstart controleren.'
     systemctl enable --now helderdns.service
+    update_progress selftest 94 'DNS- en lokale zelftests uitvoeren.'
     local ok=0 address menu_alias=1
     for _ in {1..20}; do
         if as_service check > "$BACKUP/check" 2>&1; then ok=1; break; fi

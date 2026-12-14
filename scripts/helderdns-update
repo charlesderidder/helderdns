@@ -1,55 +1,138 @@
 #!/usr/bin/env bash
-# Download and apply the latest HelderDNS release in-place inside its existing LXC.
+# Download and apply a version-consistent HelderDNS tag in-place inside its existing LXC.
 set -Eeuo pipefail
 umask 077
-export LC_ALL=C
+export LC_ALL=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 REPO=charlesderidder/helderdns
 REF=${HD_REF:-latest}
 TEMP=''
+STATUS_FILE=/var/lib/helderdns/update-status.json
+STATUS_STATE=queued
+STATUS_PROGRESS=1
 say() { printf '\n  [HelderDNS] %s\n' "$*"; }
-die() { printf '\n  Fout: %s\n' "$*" >&2; exit 1; }
+write_progress() {
+    local state=$1 phase=$2 progress=$3 message=$4 target=${REF:-latest} tmp
+    [[ -d /var/lib/helderdns ]] || return 0
+    id helderdns >/dev/null 2>&1 || return 0
+    tmp=$(mktemp /var/lib/helderdns/.update-status.XXXXXXXX) || return 0
+    printf '{"state":"%s","phase":"%s","progress":%s,"message":"%s","target":"%s","updatedAt":%s}\n' \
+        "$state" "$phase" "$progress" "$message" "$target" "$(date +%s)" > "$tmp"
+    if chown helderdns:helderdns "$tmp" && chmod 0644 "$tmp" && mv -f -- "$tmp" "$STATUS_FILE"; then
+        :
+    else
+        rm -f -- "$tmp"
+        return 0
+    fi
+    STATUS_STATE=$state STATUS_PROGRESS=$progress
+}
+die() {
+    write_progress failed failed "$STATUS_PROGRESS" 'Update afgebroken. Open de voortgangsdetails of controleer journalctl -u helderdns-update.service.'
+    printf '\n  Fout: %s\n' "$*" >&2
+    exit 1
+}
 cleanup() {
     local rc=$?
+    set +e
+    if ((rc != 0)) && [[ $STATUS_STATE != failed ]]; then
+        write_progress failed failed "$STATUS_PROGRESS" 'Update onverwacht afgebroken. Controleer journalctl -u helderdns-update.service.'
+    fi
     if [[ -n $TEMP && $TEMP == /var/tmp/helderdns-update.* ]]; then rm -rf -- "$TEMP"; fi
-    exit "$rc"
+    return "$rc"
+}
+trap cleanup EXIT
+source_version() {
+    local ref=$1 raw
+    raw=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 --max-filesize 131072 \
+        "https://raw.githubusercontent.com/$REPO/$ref/config.go") || return 1
+    grep -Eo 'version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' <<<"$raw" | head -n1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true
+}
+commit_sha() {
+    local ref=$1
+    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 \
+        "https://api.github.com/repos/$REPO/commits/$ref" 2>/dev/null |
+        grep -Eo '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' | head -n1 | sed -E 's/.*"([0-9a-f]{40})"/\1/' || true
 }
 main() {
+    write_progress running preflight 2 'Updatehelper gestart; installatie wordt gecontroleerd.'
     [[ $EUID == 0 && $(systemd-detect-virt --container 2>/dev/null || true) == lxc ]] || die 'Voer helderdns-update als root uit binnen de bestaande HelderDNS-LXC.'
     [[ -f /var/lib/helderdns/config.json && -s /usr/local/bin/helderdns ]] || die 'Dit lijkt geen bestaande HelderDNS-installatie. Er is niets gewijzigd.'
-    [[ $REF =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ ]] || die 'Ongeldige HD_REF. Gebruik een tag, eenvoudige branchnaam of commit-hash.'
+    [[ $REF =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ || $REF == latest ]] || die 'Ongeldige HD_REF. Gebruik een tag, eenvoudige branchnaam of commit-hash.'
     command -v curl >/dev/null || die 'curl ontbreekt.'
+    local current current_commit current_norm latest_tag latest_version latest_source main_version main_sha sorted tags
+    current=$(/usr/local/bin/helderdns version 2>/dev/null || true)
+    current_commit=$(/usr/local/bin/helderdns build-commit 2>/dev/null || true)
+    current_norm=${current#v}
     if [[ $REF == latest ]]; then
-        local current latest_tag sorted
-        current=$(/usr/local/bin/helderdns version 2>/dev/null || true)
-        latest_tag=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 \
-            "https://api.github.com/repos/$REPO/tags?per_page=100" 2>/dev/null | grep -Eo '"name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+"' | sed -E 's/.*"([^"]+)"/\1/' | sort -Vu | tail -n1 || true)
-        if [[ $current =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ && $latest_tag =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            sorted=$(printf '%s\n%s\n' "v${current#v}" "v${latest_tag#v}" | sort -Vu | tail -n1)
-            if [[ $sorted == "v${latest_tag#v}" && "v${current#v}" != "v${latest_tag#v}" ]]; then
-                REF=$latest_tag
-                say "Nieuwere GitHub-tag gevonden: $REF."
+        write_progress running resolve 5 'Stabiele GitHub-tag en bronversie controleren.'
+        tags=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 --max-filesize 262144 \
+            "https://api.github.com/repos/$REPO/tags?per_page=100") || die 'GitHub-tags ophalen is mislukt.'
+        latest_tag=$(grep -Eo '"name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+"' <<<"$tags" | sed -E 's/.*"([^"]+)"/\1/' | sort -Vu | tail -n1 || true)
+        REF=main
+        if [[ -n $latest_tag ]]; then
+            latest_version=${latest_tag#v}
+            latest_source=$(source_version "$latest_tag" || true)
+            if [[ $latest_source == "$latest_version" ]]; then
+                if [[ $current_norm =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                    sorted=$(printf '%s\n%s\n' "$current_norm" "$latest_version" | sort -Vu | tail -n1)
+                    if [[ $sorted == "$latest_version" && $latest_version != "$current_norm" ]]; then REF=$latest_tag; fi
+                else
+                    REF=$latest_tag
+                fi
+                say "Geldige stabiele tag: $latest_tag (bronversie $latest_source)."
             else
-                REF=main
-                say 'Geen nieuwere stabiele tag dan de geïnstalleerde versie; werk geforceerd bij vanaf GitHub main.'
+                say "Tag $latest_tag is ongeldig als release: de bron declareert versie ${latest_source:-onbekend}."
             fi
-        else
-            REF=main
-            say 'Geen versieerbare stabiele tag of lokale versieherkenning; werk geforceerd bij vanaf GitHub main.'
+        fi
+        if [[ $REF == main ]]; then
+            write_progress running validate-main 12 'GitHub main controleren op versieconsistentie en downgrade.'
+            main_version=$(source_version main || true)
+            [[ $main_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'GitHub main heeft geen herkenbare versie in config.go.'
+            main_sha=$(commit_sha main)
+            [[ $main_sha =~ ^[0-9a-f]{40}$ ]] || die 'GitHub main commit kon niet veilig worden vastgesteld.'
+            if [[ $main_sha == "$current_commit" ]]; then
+                if [[ $main_version == "$current_norm" ]]; then
+                    say "Deze installatie draait al exact GitHub main ($main_sha, v$main_version). Er is geen nieuwe code om te installeren."
+                    write_progress succeeded complete 100 'GitHub heeft geen nieuwere code. De geïnstalleerde commit is al exact gelijk aan main.'
+                else
+                    say "GitHub main gebruikt dezelfde commit, maar declareert v$main_version terwijl de binary v$current_norm meldt. Geen herinstallatie of downgrade uitgevoerd."
+                    write_progress succeeded complete 100 "Geen nieuwe code: commit $main_sha is al geïnstalleerd. GitHub main declareert v$main_version."
+                fi
+                return 0
+            fi
+            if [[ $current_norm =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                sorted=$(printf '%s\n%s\n' "$current_norm" "$main_version" | sort -Vu | tail -n1)
+                [[ $sorted == "$main_version" ]] || die "GitHub main is v$main_version, lager dan geïnstalleerd v$current_norm; downgrade geweigerd."
+            fi
         fi
     fi
+    [[ $REF =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ ]] || die 'Ongeldige GitHub-ref.'
+    write_progress running identify 16 'Geselecteerde bronversie en GitHub-commit verifiëren.'
+    local source_ref_version
+    source_ref_version=$(source_version "$REF" || true)
+    [[ $source_ref_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "GitHub $REF bevat geen stabiele versie in config.go."
+    if [[ $REF =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ && ${REF#v} != "$source_ref_version" ]]; then
+        die "Release-tag $REF wijst naar bronversie $source_ref_version. Publiceer de tag op een commit met overeenkomende config.go; er is niets geïnstalleerd."
+    fi
+    if [[ $REF == main && $current_norm =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        sorted=$(printf '%s\n%s\n' "$current_norm" "$source_ref_version" | sort -Vu | tail -n1)
+        [[ $sorted == "$source_ref_version" ]] || die "GitHub main is v$source_ref_version, lager dan geïnstalleerd v$current_norm; downgrade geweigerd."
+    fi
+    HD_BUILD_COMMIT=$(commit_sha "$REF")
+    [[ $HD_BUILD_COMMIT =~ ^[0-9a-f]{40}$ ]] || die 'GitHub-commit-id ontbreekt of is ongeldig.'
+    export HD_BUILD_COMMIT HD_REF="$REF" HD_UPDATE_STATUS_FILE="$STATUS_FILE"
     TEMP=$(mktemp -d /var/tmp/helderdns-update.XXXXXXXX)
-    trap cleanup EXIT
-    say "Download HelderDNS ($REF); bestaande configuratie en gegevens blijven staan."
-    HD_BUILD_COMMIT=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 \
-        "https://api.github.com/repos/$REPO/commits/$REF" 2>/dev/null | grep -Eo '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' | head -n1 | sed -E 's/.*"([0-9a-f]{40})"/\1/' || true)
-    if [[ $HD_BUILD_COMMIT =~ ^[0-9a-f]{40}$ ]]; then export HD_BUILD_COMMIT; else HD_BUILD_COMMIT=unknown; export HD_BUILD_COMMIT; say 'GitHub-commit-id kon niet worden opgehaald; versiecontrole blijft beschikbaar.'; fi
+    write_progress running download 24 "Broncode $REF ($source_ref_version) downloaden." 
+    say "Download HelderDNS $REF (versie $source_ref_version; commit ${HD_BUILD_COMMIT:0:12})."
     curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 15 --max-time 180 \
         "https://codeload.github.com/$REPO/tar.gz/$REF" -o "$TEMP/source.tar.gz" || die 'Download mislukt. Controleer de GitHub-repository en netwerkverbinding.'
+    write_progress running verify 34 'Bronarchief controleren en uitpakken.'
     tar -tzf "$TEMP/source.tar.gz" > "$TEMP/files" || die 'Het gedownloade bronarchief is ongeldig.'
     grep -Eq '^[^/]+/scripts/install-lxc\.sh$' "$TEMP/files" || die 'Het bronarchief bevat geen HelderDNS-installer.'
     mkdir "$TEMP/source"
     tar -xzf "$TEMP/source.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$TEMP/source"
+    write_progress running build 42 'Pakketten, broncode en zelftest voorbereiden; dit kan enkele minuten duren.'
     say 'Werk HelderDNS bij in deze LXC. De container wordt niet opnieuw aangemaakt.'
     bash "$TEMP/source/scripts/install-lxc.sh"
+    write_progress succeeded complete 100 "HelderDNS $source_ref_version is geïnstalleerd; de zelftest is geslaagd."
 }
 main "$@"

@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/base32"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,6 +50,47 @@ func TestLegacyAuthMigrationAndMultipleAccounts(t *testing.T) {
 	}
 	if err = b.deleteUser("beheerder"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAPITokenLifecycleAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	a := newAuth(filepath.Join(dir, "beheer.json"))
+	_, err := a.createUser("beheerder", "admin")
+	must(t, err)
+	summary, secret, err := a.createAPIToken("beheerder", "Chrome laptop")
+	must(t, err)
+	if summary.ID == "" || secret == "" || summary.Name != "Chrome laptop" {
+		t.Fatalf("unexpected token creation response: %#v", summary)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	r.Header.Set("Authorization", "Bearer "+secret)
+	if username, role, ok := a.apiTokenUser(r); !ok || username != "beheerder" || role != "extension" {
+		t.Fatal("valid bearer token did not authenticate")
+	}
+	b, err := loadAuth(dir)
+	must(t, err)
+	if len(b.apiTokenSummaries()) != 1 {
+		t.Fatal("API token did not persist")
+	}
+	must(t, b.revokeAPIToken(summary.ID))
+	if _, _, ok := b.apiTokenUser(r); ok {
+		t.Fatal("revoked token still authenticated")
+	}
+	_, secondSecret, err := b.createAPIToken("beheerder", "reset-test")
+	must(t, err)
+	resetReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	resetReq.Header.Set("Authorization", "Bearer "+secondSecret)
+	if _, err = b.resetLogin("beheerder"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := b.apiTokenUser(resetReq); ok {
+		t.Fatal("password reset did not revoke extension tokens")
+	}
+	c, err := loadAuth(dir)
+	must(t, err)
+	if len(c.apiTokenSummaries()) != 0 {
+		t.Fatal("revoked token reappeared after restart")
 	}
 }
 

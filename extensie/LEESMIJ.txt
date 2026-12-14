@@ -1,20 +1,27 @@
-HelderDNS · Formulierwacht voor Chromium (Chrome of Edge, Manifest V3)
+HelderDNS · Websitebeheer · Chrome, Edge en Firefox
 
-Alleen voor je eigen browser of met uitdrukkelijke toestemming. Pak de map uit,
-ga naar chrome://extensions of edge://extensions, schakel Ontwikkelaarsmodus
-in, kies 'Uitgepakte extensie laden' en selecteer de map met manifest.json.
-Herlaad open pagina's. Bij een onveilige combinatie zie je een waarschuwing.
+Functies
+- Blokkeer of sta het huidige domein toe via HelderDNS. Eén DNS-regel geldt voor A, AAAA, HTTPS/SVCB en subdomeinen. Kies in het veld het hoofddomein, bijvoorbeeld facebook.com, voor de hele site.
+- Hef blokkades op met een allow-regel. Een expliciete handmatige blokkeerregel blijft leidend.
+- Verberg herkenbare advertentie-elementen op de huidige host alleen in deze browser. Hiervoor vraagt de browser per host om toestemming. Dit is elementverberging, geen volledige netwerkbrede advertentieblokkade.
+- Pauzeer/hervat de HelderDNS-filter, ververs blokkeerlijsten en open het volledige dashboard.
+- Formulierwacht bewaart alleen host, dag en reden voor een onveilige formuliercombinatie. Het leest geen ingevulde tekst en verstuurt geen rapport.
 
-De uitbreiding mag op HTTP- en HTTPS-pagina's de aanwezigheid van een
-wachtwoordveld en het soort formulierbestemming controleren. Er is geen
-invoer- of verzendcontrole. De extensie verstuurt geen rapporten. Klik op
-het extensiepictogram voor de laatste 200 combinaties van host en reden,
-een lokaal JSON-rapport of wissen. Alleen de laatste datum (UTC) per
-combinatie wordt bewaard, tot verwijdering of verdringing door nieuwe meldingen.
-Een export blijft op schijf tot je het bestand zelf verwijdert.
+Installeren in Chrome of Edge
+1. Pak de zip uit.
+2. Open chrome://extensions of edge://extensions en zet Ontwikkelaarsmodus aan.
+3. Kies 'Uitgepakte extensie laden' en selecteer deze map met manifest.json.
+4. Open Instellen. Maak in HelderDNS → Instellingen → Browserextensie-token een token aan, controleer het HTTPS-certificaat en voer dashboardadres en token in.
 
-Beperking: alleen het hoofddocument en normale HTML. Geen controle van
-frames, gesloten shadow-DOM, incognito, JavaScript-verzending, dynamische
-bestemmingen of het werkelijke transport. Geen melding is geen veiligheidsgarantie.
-De waarschuwing blokkeert verzending niet en kan door een pagina worden verborgen.
-Verwijderen kan op dezelfde extensiepagina. De MIT-licentie van HelderDNS geldt.
+Installeren in Firefox
+1. Pak de zip uit en kopieer de map.
+2. Vervang in die kopie manifest.json door manifest.firefox.json en hernoem het naar manifest.json.
+3. Open about:debugging#/runtime/this-firefox en laad de map via 'Tijdelijke add-on laden'. Voor permanente distributie moet de add-on door Mozilla worden ondertekend.
+4. Open Instellen en configureer het dashboardadres en token.
+
+Beveiliging en privacy
+- De API-token is beperkt tot status/controle, domeinregels, filter pauzeren en blokkeerlijsten verversen; hij kan geen accounts, DNS-instellingen, lokale records of beleidsprofielen wijzigen. Bewaar hem alleen in je eigen browserprofiel. Trek een verloren of ongewenste token in via HelderDNS → Instellingen → Browserextensie-token.
+- De extensie vraagt alleen de HelderDNS-servermachtiging bij instellen. Voor advertentieverberging wordt afzonderlijk toegang tot de betreffende website gevraagd.
+- Formulierwacht controleert op HTTP/HTTPS-pagina's de aanwezigheid van wachtwoordvelden en formulierbestemmingen. Het controleert geen frames, gesloten shadow-DOM, incognito, JavaScript-verzending, dynamische bestemmingen of het werkelijke transport. Geen melding is geen veiligheidsgarantie.
+- De advertentiefilter verbergt vaste, herkenbare ad-elementen met CSS. Advertenties kunnen blijven staan of netwerkverzoeken kunnen nog plaatsvinden.
+- Gebruik de extensie alleen op je eigen browser en HelderDNS-server. De downloadbare broncode is controleerbaar.

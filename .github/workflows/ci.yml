@@ -12,8 +12,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.24.x'
           cache: true
@@ -27,7 +27,18 @@ jobs:
         run: go vet -tags libsqlite3 ./...
       - name: Shell syntax and lint
         run: |
-          bash -n install.sh scripts/install-lxc.sh tests/installer.sh
-          shellcheck -x install.sh scripts/install-lxc.sh tests/installer.sh
+          for script in install.sh scripts/install-lxc.sh scripts/helderdns-update tests/installer.sh; do
+            bash -n "$script"
+          done
+          shellcheck -x install.sh scripts/install-lxc.sh scripts/helderdns-update tests/installer.sh
+      - name: JavaScript and manifest checks
+        run: |
+          node --check web/app.js
+          node --check extensie/popup.js
+          node --check extensie/options.js
+          node --check extensie/adblock.js
+          node --check extensie/controle.js
+          node --check extensie/opslag.js
+          python3 -c 'import json; json.load(open("extensie/manifest.json")); json.load(open("extensie/manifest.firefox.json"))'
       - name: Mocked installer contract test
         run: bash tests/installer.sh

@@ -294,6 +294,18 @@ func TestEndToEndDNS(t *testing.T) {
 	if stats.Summary.N < 8 || stats.Summary.Risk < 1 || stats.Summary.Cached < 1 || stats.Summary.Local != 2 {
 		t.Errorf("unexpected stats: %+v", stats.Summary)
 	}
+	must(t, s.rule(Rule{Domain: "facebook.com", Action: "block", Sub: true}))
+	before := requests.Load()
+	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeHTTPS} {
+		q := new(dns.Msg).SetQuestion("www.facebook.com.", qtype)
+		answer, event := resolver.answer(q, "127.0.0.1")
+		if event == nil || event.Status != "blocked" || answer == nil {
+			t.Fatalf("domain rule did not block DNS type %s: answer=%v event=%+v", dns.TypeToString[qtype], answer, event)
+		}
+	}
+	if requests.Load() != before {
+		t.Fatal("blocked A, AAAA or HTTPS query reached the upstream")
+	}
 }
 func TestConcurrentPolicy(t *testing.T) {
 	s := testStore(t)
