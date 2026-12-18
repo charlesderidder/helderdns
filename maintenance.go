@@ -25,6 +25,10 @@ type backupStatus struct {
 
 type githubStatus struct {
 	CurrentVersion      string `json:"currentVersion"`
+	// AvailableVersion is set only for a numerically newer, version-consistent
+	// release. The dashboard must never present a branch name or commit as a
+	// release version.
+	AvailableVersion    string `json:"availableVersion,omitempty"`
 	InstalledCommit     string `json:"installedCommit,omitempty"`
 	GitHubVersion       string `json:"githubVersion,omitempty"`
 	LatestTag           string `json:"latestTag,omitempty"`
@@ -220,7 +224,20 @@ func (a *app) checkGitHub(ctx context.Context) (githubStatus, error) {
 	if status.TagUpdateAvailable {
 		status.UpdateTarget = status.LatestTag
 	}
+	status.AvailableVersion = availableGitHubVersion(status.CurrentVersion, status.GitHubVersion, status.LatestTag, status.TagUpdateAvailable)
 	return status, nil
+}
+
+func availableGitHubVersion(current, main, latestTag string, tagUpdateAvailable bool) string {
+	if tagUpdateAvailable {
+		return latestTag
+	}
+	currentVersion, currentOK := numericVersion(current)
+	mainVersion, mainOK := numericVersion(main)
+	if currentOK && mainOK && compareNumericVersion(mainVersion, currentVersion) > 0 {
+		return "v" + main
+	}
+	return ""
 }
 
 func latestStableGitHubTag(tags []githubTag) (githubTag, bool) {

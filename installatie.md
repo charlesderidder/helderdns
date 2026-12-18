@@ -121,6 +121,12 @@ Als je geen logregels ziet, controleer dan:
 
 Android “Private DNS”, browsers met DNS-over-HTTPS, VPN-apps, Apple Private Relay en apps met eigen versleutelde DNS kunnen DNS-filtering omzeilen. HelderDNS onderschept die versleutelde verbindingen niet. Een DNS-verzoek is bovendien geen bewijs dat een website bewust geopend is: voorladen, advertenties, apps, updates en achtergrondprocessen doen ook aanvragen.
 
+### Blokkeren op iPhone en iPad zonder installatie
+
+Kies in **Instellingen → Antwoord bij blokkade** voor **NXDOMAIN** als je op iPhone of iPad geen profiel of certificaat wilt installeren. HelderDNS blokkeert dan A, AAAA en HTTPS/SVCB voor de betreffende website, maar Safari toont zijn gewone melding dat de server niet bereikbaar is. Dat is het veilige en verwachte gedrag.
+
+De optie **HelderDNS-blokkeerpagina HTTP** werkt alleen wanneer een site werkelijk via `http://` wordt geopend. Vrijwel alle websites gebruiken meteen HTTPS. Een eigen pagina bij HTTPS vereist TLS-terminatie met een HelderDNS-root-CA die op elk beheerd apparaat expliciet is vertrouwd; zonder die trust zou het systeem de HTTPS-beveiliging omzeilen. Gebruik die optie daarom alleen voor beheerde apparaten. Voor iPhone/iPad zonder installatie is een eigen blokkeerpagina technisch niet mogelijk en NXDOMAIN de aanbevolen keuze.
+
 ## 7. MikroTik configureren
 
 **Reserveer het LXC-IP eerst** in IP → DHCP Server → Leases (maak de lease static), of configureer een statisch adres. Stel nooit een wisselend DHCP-adres op het hele netwerk in.

@@ -75,6 +75,18 @@ func TestLatestStableGitHubTag(t *testing.T) {
 	}
 }
 
+func TestAvailableGitHubVersion(t *testing.T) {
+	if got := availableGitHubVersion("1.7.4", "1.7.5", "v1.7.5", true); got != "v1.7.5" {
+		t.Fatalf("stable update display = %q", got)
+	}
+	if got := availableGitHubVersion("1.7.4", "1.7.5", "", false); got != "v1.7.5" {
+		t.Fatalf("main update display = %q", got)
+	}
+	if got := availableGitHubVersion("1.7.4", "1.7.4", "", false); got != "" {
+		t.Fatalf("same version must not be displayed as an update: %q", got)
+	}
+}
+
 func TestBackupStatusPersistsGenerationAndRestore(t *testing.T) {
 	cfg, err := openStore(t.TempDir())
 	if err != nil {

@@ -679,7 +679,7 @@ function eventTable(g, short = false, risk = false) {
   const rows = lastEvents
     .map(
       (e, i) =>
-        `<tr><td class="nowrap"><button class="valueLink" data-action="event" data-index="${i}">${shortTime(e.at)}<small>${date(e.at)}</small></button></td><td>${domainLink(e.domain)}</td><td>${deviceLink(e.ip, false)}</td><td>${chip(e.type)}</td><td>${status(e.status)}</td>${short ? '' : `<td><span title="${esc(e.reason)}" class="host truncate muted smaller">${esc(e.reason)}</span><small>${esc(e.rcode)}</small></td>`}<td class="numeric right">${dec(e.us / 1000)} ms</td><td class="right nowrap">${iconBtn(e.status === 'blocked' ? 'allow' : 'block', e.status === 'blocked' ? 'shield-check' : 'ban', e.status === 'blocked' ? 'Domein toestaan' : 'Domein blokkeren voor alle DNS-recordtypen', `data-key="${esc(e.domain)}" data-ip="${esc(e.ip)}"`, 'bare', 16)}${iconBtn('event', 'chevron-right', 'Verzoek bekijken', `data-index="${i}"`, 'bare tiny', 16)}</td></tr>`
+        `<tr><td class="nowrap"><button class="valueLink" data-action="event" data-index="${i}">${shortTime(e.at)}<small>${date(e.at)}</small></button></td><td>${domainLink(e.domain)}</td><td>${deviceLink(e.ip, false)}</td><td>${chip(e.type)}</td><td>${status(e.status)}</td>${short ? '' : `<td><span title="${esc(e.reason)}" class="host truncate muted smaller">${esc(e.reason)}</span><small>${esc(e.rcode)}</small></td>`}<td class="numeric right">${dec(e.us / 1000)} ms</td><td class="right nowrap">${iconBtn(e.status === 'blocked' ? 'allow' : 'block', e.status === 'blocked' ? 'shield-check' : 'ban', e.status === 'blocked' ? 'Domein toestaan' : 'Website blokkeren: A, AAAA en HTTPS', `data-key="${esc(e.domain)}"${e.status === 'blocked' ? ` data-ip="${esc(e.ip)}"` : ''}`, 'bare', 16)}${iconBtn('event', 'chevron-right', 'Verzoek bekijken', `data-index="${i}"`, 'bare tiny', 16)}</td></tr>`
     )
     .join('');
   const heading = short
@@ -1043,6 +1043,34 @@ function updateProgressMarkup(progress = { state: 'idle' }) {
   return `<section class="panel pad stack updateProgressPanel"><div class="feedName"><h3>${failed ? 'Update mislukt' : succeeded ? 'Update afgerond' : 'GitHub-update in uitvoering'}</h3>${chip(`${value}%`, failed ? 'red' : succeeded ? 'green' : 'blue')}</div><progress class="updateProgressBar" max="100" value="${value}"></progress><small>De balk volgt updatefasen; compileren kan binnen een fase even stil lijken te staan.</small><p>${esc(progress.message || 'Status wordt opgehaald…')}</p><small>Fase: ${esc(progress.phase || 'onbekend')}${progress.target ? ` · bron: ${esc(progress.target)}` : ''}${progress.updatedAt ? ` · bijgewerkt ${stamp(progress.updatedAt)}` : ''}</small>${failed ? '<small>Bekijk in de LXC: <code>journalctl -u helderdns-update.service</code> en <code>journalctl -u helderdns -n 50</code>.</small>' : ''}</section>`;
 }
 function maintenancePanel() {
+  return maintenancePanelCompact();
+}
+function maintenancePanelCompact() {
+  const b = S.backup || {};
+  const gh = githubState;
+  const availableVersion = gh?.availableVersion || '';
+  const checkText = gh?.updateAvailable ? notice('Er is een update beschikbaar.', 'good') : '';
+  const githubValue = availableVersion || (gh?.updateAvailable ? 'Nieuwe code' : gh ? 'Gecontroleerd' : 'Nog niet gecontroleerd');
+  const githubTone = availableVersion ? 'green' : gh?.updateAvailable ? 'blue' : 'violet';
+  const progressPanel = updateProgressMarkup(S.updateProgress);
+  const updateButton = btn('github-update', 'download', 'GitHub-update uitvoeren', gh?.updateAvailable ? 'primary' : '', disabled(S.updating));
+  const controls = S.demo
+    ? notice('Updatecontrole en bijwerken zijn uitgeschakeld in deze demo.')
+    : S.user.role === 'admin'
+      ? `<div class="actions">${btn('github-check', 'refresh-cw', 'Controleer GitHub')}${updateButton}</div>`
+      : notice('Alleen een beheerder kan GitHub controleren of bijwerken.');
+  return `<section class="panel pad stack">${titleRow('Systeemstatus & herstel', chip('v' + esc(S.version), 'blue'), 'server')}
+    <div class="three">${mini('server', 'blue', 'Geinstalleerde versie', 'v' + esc(S.version))}${mini('github', githubTone, 'GitHub-controle', githubValue)}${mini('hard-drive', 'green', 'Configuratieback-up', b.lastCreated ? stamp(b.lastCreated) : 'Nog niet gemaakt')}</div>
+    <div id="githubStatus">${checkText}</div>
+    ${controls}<div id="updateProgressSlot">${progressPanel}</div>
+    <small>Een stabiele tag wordt alleen als release aangeboden als de broncodeversie in die tag met de tagnaam overeenkomt. De updatehelper voorkomt een automatische downgrade, bewaart de configuratie en herstart de service kort.</small>
+    <div class="divider"></div>${titleRow('Back-upstatus', '', 'hard-drive')}
+    <p>Laatste back-up gegenereerd: <b>${b.lastCreated ? stamp(b.lastCreated) : 'nog niet'}</b>. Laatste configuratieherstel: <b>${b.lastRestored ? stamp(b.lastRestored) : 'nog niet'}</b>.</p>
+    <small>Maak voor een update een versleutelde configuratieback-up en bewaar het wachtwoord apart.</small>
+    <div class="actions">${navLink('instellingen', 'Back-up maken of configuratie herstellen')}</div>
+  </section>`;
+}
+function maintenancePanelVerbose() {
   const b = S.backup || {};
   const gh = githubState;
   let checkText = 'Nog niet gecontroleerd.';
@@ -1092,6 +1120,7 @@ async function settings() {
     <label class="field">Upstream DNS-server<select id="upstream" name="upstream">${opts(providers, cfg.upstream)}</select><small>DNS-over-TLS versleutelt de verbinding met de gekozen provider. Daarvoor moet TCP-poort 853 naar buiten open zijn.</small></label>
     <label class="field" id="customField" ${cfg.upstream === 'custom' ? '' : 'hidden'}>IP-adres van de DNS-server<input name="custom" placeholder="192.168.178.2" value="${esc(cfg.custom)}" ${cfg.upstream === 'custom' ? 'required' : ''}><small>Gebruik geen adres dat weer naar HelderDNS doorstuurt.</small></label>
     <label class="field">Antwoord bij blokkade<select id="response" name="response">${opts({ nxdomain: 'NXDOMAIN · domein bestaat niet', zero: 'Nuladres · 0.0.0.0 of ::', portal: 'HelderDNS-blokkeerpagina · HTTP' }, cfg.response)}</select><small>Standaard is alleen de HTTP-blokkeerpagina actief. Optioneel kun je hieronder HTTPS-TLS-terminatie voor uitsluitend geblokkeerde hosts inschakelen; dit vereist expliciete clienttrust voor de HelderDNS-root-CA.</small></label>
+    <div class="notice warn"><b>iPhone/iPad zonder installatie:</b> kies <b>NXDOMAIN</b>. Een HTTP-blokkeerpagina is alleen zichtbaar bij echte HTTP-sites. Moderne websites gebruiken HTTPS; zonder een vertrouwde HelderDNS-root-CA toont iOS dan bewust een certificaat- of verbindingsfout, geen eigen blokkeerpagina.</div>
     <div id="portalFields" class="stack" ${cfg.response === 'portal' ? '' : 'hidden'}>
       ${notice(`De pagina luistert op TCP-poort 80. Blokkeer-IP: <b>${esc(S.portalIP || 'geen IPv4-adres gevonden')}</b>. Sta TCP 80 vanaf je LAN toe. DNS kan alleen naar een lokaal IP verwijzen; HTTPS-sites kunnen hun eigen pagina niet door deze HTTP-melding vervangen.`)}
       <label class="field">Koptekst<input name="portalTitle" maxlength="120" value="${esc(cfg.portalTitle)}" placeholder="Sorry: Je hebt geen toestemming om deze website te bezoeken."></label>
@@ -1685,7 +1714,7 @@ document.addEventListener('click', async (e) => {
       case 'github-check':
         githubState = await get('github-check');
         await load();
-        toast(githubState.updateAvailable ? `Nieuwere GitHub-versie ${githubState.githubVersion} gevonden.` : 'GitHub-controle afgerond.');
+        toast(githubState.updateAvailable ? (githubState.availableVersion ? `Nieuwe versie ${githubState.availableVersion} gevonden.` : 'Er is nieuwe code op GitHub beschikbaar.') : 'GitHub-controle afgerond.');
         break;
       case 'github-update':
         if (S.demo) { toast('Bijwerken is uitgeschakeld in de demo.', true); break; }
