@@ -63,12 +63,22 @@ valid_ipv4() {
     for part in $ip; do ((10#$part <= 255)) || return 1; done
 }
 install_proxmox_menu() {
-    local entry existing
+    local entry proxy_entry existing
     entry=$(awk '/^[^/]+\/scripts\/helderdns-menu-proxmox$/ {print; exit}' "$TEMP/files")
     [[ -n $entry ]] || die 'Het Proxmox-menu ontbreekt in de broncode.'
     tar -xOf "$TEMP/project.tar.gz" "$entry" > "$TEMP/helderdns-menu-proxmox"
     install -d -m 0755 /usr/local/sbin
     install -o root -g root -m 0755 "$TEMP/helderdns-menu-proxmox" /usr/local/sbin/helderdns-menu
+    proxy_entry=$(awk '/^[^/]+\/scripts\/helderdns-proxmox$/ {print; exit}' "$TEMP/files")
+    [[ -n $proxy_entry ]] || die 'De Proxmox-opdracht ontbreekt in de broncode.'
+    tar -xOf "$TEMP/project.tar.gz" "$proxy_entry" > "$TEMP/helderdns-proxmox"
+    if [[ ! -e /usr/local/sbin/helderdns ]]; then
+        install -o root -g root -m 0755 "$TEMP/helderdns-proxmox" /usr/local/sbin/helderdns
+    elif grep -Fq 'Small, non-interactive HelderDNS proxy for a Proxmox VE node shell' /usr/local/sbin/helderdns; then
+        install -o root -g root -m 0755 "$TEMP/helderdns-proxmox" /usr/local/sbin/helderdns
+    else
+        say 'Een bestaand commando helderdns blijft onaangeraakt; gebruik helderdns-menu of pct exec voor directe opdrachten.'
+    fi
     existing=$(command -v update 2>/dev/null || true)
     if [[ -n $existing && $existing != /usr/local/sbin/update ]] && ! grep -Fq 'Interactive HelderDNS maintenance menu from a Proxmox VE node shell' "$existing" 2>/dev/null; then
         say "Het bestaande commando update blijft onaangeraakt. Gebruik /usr/local/sbin/helderdns-menu."

@@ -10,7 +10,7 @@ trap 'rm -rf -- "$TEMP"' EXIT
 get_source --local
 mkdir "$TEMP/extract"
 tar -xzf "$TEMP/project.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$TEMP/extract"
-for path in go.mod go.sum main.go scripts/install-lxc.sh scripts/helderdns-update scripts/helderdns-menu-lxc scripts/helderdns-menu-proxmox scripts/helderdns.service extensie/manifest.json web/inter.woff2; do
+for path in go.mod go.sum main.go scripts/install-lxc.sh scripts/helderdns-update scripts/helderdns-menu-lxc scripts/helderdns-menu-proxmox scripts/helderdns-proxmox scripts/helderdns.service extensie/manifest.json web/inter.woff2; do
     cmp "$path" "$TEMP/extract/$path"
 done
 # All host utilities are replaced by shell functions; verify their arguments.
@@ -72,6 +72,8 @@ grep -Fq -- '--install-menu' "$ROOT/install.sh"
 menu_entry=$(awk '/^[^/]+\/scripts\/helderdns-menu-proxmox$/ {print; exit}' "$TEMP/files")
 tar -xOf "$TEMP/project.tar.gz" "$menu_entry" > "$TEMP/menu-proxmox"
 cmp "$ROOT/scripts/helderdns-menu-proxmox" "$TEMP/menu-proxmox"
+grep -Fq 'block-ca-fingerprint' "$ROOT/scripts/helderdns-proxmox"
+grep -Fq 'helderdns-proxmox' "$ROOT/install.sh"
 grep -Fq "install -o root -g root -m 0755 \"\$DIR/scripts/helderdns-update\" /usr/local/bin/helderdns-update" "$ROOT/scripts/install-lxc.sh"
 grep -Fq 'old-auth' "$ROOT/scripts/install-lxc.sh"
 grep -Fq 'reset-login' "$ROOT/installatie.md"

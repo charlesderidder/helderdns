@@ -1,6 +1,6 @@
 # HelderDNS installeren en gebruiken
 
-Deze handleiding hoort bij HelderDNS 1.7.4. De Proxmox-helper maakt automatisch een **Debian 13, unprivileged LXC** aan en installeert daarin de DNS-filterdienst, een HTTPS-dashboard en SQLite-logboek. Het project is bedoeld voor een eigen vertrouwd netwerk.
+Deze handleiding hoort bij HelderDNS 1.7.5. De Proxmox-helper maakt automatisch een **Debian 13, unprivileged LXC** aan en installeert daarin de DNS-filterdienst, een HTTPS-dashboard en SQLite-logboek. Het project is bedoeld voor een eigen vertrouwd netwerk.
 
 > **Belangrijke reikwijdte:** HelderDNS is geen volledige HTTP(S)-proxy, VPN, firewall of pakketinspecteur. DNS routeert niet al het internetverkeer door HelderDNS. Standaard wordt HTTPS niet onderschept. Alleen als een beheerder de opt-in HTTPS-blokkeerpagina inschakelt en clients de HelderDNS-CA vertrouwen, wordt TLS voor uitsluitend geblokkeerde hosts lokaal beëindigd om de blokkadepagina te serveren; die aanvraag wordt niet naar de echte site doorgestuurd en formulierwaarden/request-bodies worden niet opgeslagen. DNS-logs bevatten aangevraagde domeinnamen, geen gewone URL-paden of pagina-inhoud.
 >
@@ -176,14 +176,14 @@ Een DNS-server vertaalt domeinnamen naar adressen. Nadat het antwoord is gegeven
 
 > **HTTPS-blokkeerpagina (opt-in, TLS-terminatie):** Standaard blijft HelderDNS DNS-only met alleen de HTTP-melding. Wil je voor geblokkeerde HTTPS-hosts ook de eigen pagina tonen, schakel dan in **Instellingen → DNS en filtering → HTTPS-blokkeerpagina** de optie voor TLS-inspectie bewust in. Sla op en herstart daarna de HelderDNS-service; de poort 443-listener start alleen wanneer de optie aan staat. TCP 443 moet vrij zijn in de LXC en alleen vanaf je LAN bereikbaar zijn. Is poort 443 bezet, dan start HelderDNS niet met een mogelijk onveilige of verkeerde HTTPS-dienst.
 >
-> Bij inschakelen maakt HelderDNS een lokale root-CA. Download alleen het publieke certificaat vanuit Instellingen en vergelijk eerst de vingerafdruk met `helderdns block-ca-fingerprint`, uitgevoerd in de LXC. Installeer en vertrouw de CA daarna handmatig op **ieder beheerd clientapparaat**; HelderDNS doet dit niet automatisch. Zonder die stap blijft de browser een certificaatwaarschuwing tonen. Gebruik de systeemroot-store van Windows (Chrome/Edge), Systeem-sleutelhanger van macOS, profielinstallatie plus **Volledig vertrouwen** op iOS/iPadOS, CA-certificaatinstellingen op Android of de systeemtrust-store op Linux. Firefox kan een aparte trust-store gebruiken; controleer die browserinstelling ook.
+> Bij inschakelen maakt HelderDNS een lokale root-CA. Download alleen het publieke certificaat vanuit Instellingen en vergelijk eerst de vingerafdruk met `helderdns block-ca-fingerprint`: in de LXC, of vanaf de Proxmox-node nadat de node-helper is geïnstalleerd. Installeer en vertrouw de CA daarna handmatig op **ieder beheerd clientapparaat**; HelderDNS doet dit niet automatisch. Zonder die stap blijft de browser een certificaatwaarschuwing tonen. Gebruik de systeemroot-store van Windows (Chrome/Edge), Systeem-sleutelhanger van macOS, profielinstallatie plus **Volledig vertrouwen** op iOS/iPadOS, CA-certificaatinstellingen op Android of de systeemtrust-store op Linux. Firefox kan een aparte trust-store gebruiken; controleer die browserinstelling ook.
 >
 > De HTTPS-listener geeft alleen voor een op dat moment geblokkeerde host een kortlevend certificaat uit en serveert lokaal de blokkeerpagina; hij proxy’t de aanvraag niet naar de echte site. De HTTPS-pagina toont standaard alleen de hostnaam: URL-pad, query en formulier-/request-body worden niet in de portal getoond of door HelderDNS opgeslagen. De CA is desondanks zeer gevoelig: een vertrouwde CA kan technisch certificaten voor andere hostnamen ondertekenen. Bescherm de private sleutel en LXC-backups, vertrouw deze CA niet op apparaten die je niet beheert en verwijder de CA handmatig uit clients wanneer je de functie definitief stopt. Apps met certificate pinning, eigen trust-stores of bepaalde ECH-instellingen kunnen niet werken met het portaal. DoH/VPN kan filtering omzeilen.
 
 ### CA installeren op Windows 10/11 (Chrome en Edge)
 
 1. Gebruik alleen een beheerd testapparaat dat je zelf beheert. In HelderDNS sla je eerst de opt-ininstelling op, herstart je de service en download je via een ingelogd beheeraccount `helderdns-block-ca.crt`. De download is alleen het publieke certificaat; de privésleutel blijft in de LXC.
-2. Vergelijk de SHA-256-vingerafdruk van het DER-certificaat met `helderdns block-ca-fingerprint` in de LXC. In PowerShell (pas het bestandspad aan) kun je de vingerafdruk berekenen zonder OpenSSL:
+2. Vergelijk de SHA-256-vingerafdruk van het DER-certificaat met `helderdns block-ca-fingerprint` in de LXC of vanaf de Proxmox-node. In PowerShell (pas het bestandspad aan) kun je de vingerafdruk berekenen zonder OpenSSL:
 
    ```powershell
    $pem = Get-Content "$env:USERPROFILE\Downloads\helderdns-block-ca.crt" -Raw
@@ -226,6 +226,8 @@ Voor een specifieke gepubliceerde tag/branch kan eenmalig `HD_REF=v1.3.0 helderd
 ### Interactief terminalmenu met `update`
 
 Na een nieuwe installatie kun je als root `update` invoeren in de HelderDNS-LXC **of in de Proxmox-node-shell**. Het menu biedt bijwerken, accountnamen/2FA-status tonen, account herstellen (wachtwoord plus 2FA-reset), herstarten, status, zelftest en recente logs. De node-versie vindt de CT met de naam `helderdns`; het menu verwijdert of hermaakt de container niet. In de LXC is ook `helderdns-menu` beschikbaar.
+
+Op de Proxmox-node werken ook directe opdrachten zonder eerst `pct enter` te gebruiken: `helderdns update`, `helderdns version`, `helderdns check`, `helderdns users` en `helderdns block-ca-fingerprint`. Deze node-helper kiest alleen automatisch wanneer er precies één LXC met de naam `helderdns` bestaat.
 
 Bij een bestaande LXC wordt het menu geïnstalleerd wanneer je die naar deze versie bijwerkt. De Proxmox-node krijgt het menu automatisch bij een nieuwe HelderDNS-installatie. Om alleen het menu op een node met een **bestaande** HelderDNS-CT te installeren, voer je eenmalig als root uit:
 

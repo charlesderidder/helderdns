@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Small, non-interactive HelderDNS proxy for a Proxmox VE node shell.
+set -Eeuo pipefail
+export LC_ALL=C
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+fail() { printf 'Fout: %s\n' "$*" >&2; exit 1; }
+container_id() {
+    local ids
+    ids=$(pct list | awk 'NR > 1 && $NF == "helderdns" { print $1 }')
+    [[ -n $ids ]] || fail 'Geen LXC met de naam helderdns gevonden.'
+    [[ $(wc -l <<<"$ids") == 1 ]] || fail 'Meerdere HelderDNS-containers gevonden; gebruik pct enter <CTID>.'
+    printf '%s\n' "$ids"
+}
+
+main() {
+    [[ $EUID == 0 && -d /etc/pve ]] || fail 'Voer dit als root uit op een Proxmox VE-node.'
+    command -v pct >/dev/null || fail 'pct ontbreekt; dit is geen Proxmox-node.'
+    local id
+    id=$(container_id)
+    case ${1:-} in
+        update)
+            [[ $# == 1 ]] || fail 'Gebruik: helderdns update'
+            if pct exec "$id" -- test -x /usr/local/bin/helderdns-update; then
+                pct exec "$id" -- /usr/local/bin/helderdns-update
+            else
+                printf 'De ingebouwde updater ontbreekt; installeer deze eenmalig.\n'
+                pct exec "$id" -- bash -lc 'curl -fsSL https://raw.githubusercontent.com/charlesderidder/helderdns/main/install.sh | bash'
+            fi ;;
+        block-ca-fingerprint)
+            [[ $# == 1 ]] || fail 'Gebruik: helderdns block-ca-fingerprint'
+            pct exec "$id" -- /usr/local/bin/helderdns block-ca-fingerprint ;;
+        version|check|users)
+            [[ $# == 1 ]] || fail "Gebruik: helderdns $1"
+            pct exec "$id" -- /usr/local/bin/helderdns "$1" ;;
+        reset-login)
+            [[ $# == 2 ]] || fail 'Gebruik: helderdns reset-login <gebruikersnaam>'
+            pct exec "$id" -- /usr/local/bin/helderdns reset-login "$2" ;;
+        '')
+            exec /usr/local/sbin/helderdns-menu ;;
+        *)
+            fail 'Gebruik: helderdns [update|block-ca-fingerprint|version|check|users|reset-login <gebruikersnaam>]'
+            ;;
+    esac
+}
+main "$@"
