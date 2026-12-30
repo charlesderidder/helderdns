@@ -1538,6 +1538,20 @@ td small,
 .feedRow .switch {
   margin: 0 6px;
 }
+.feedResponse {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 9px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.feedResponse select {
+  width: auto;
+  max-width: 100%;
+  font-size: inherit;
+}
 .feedRow .switch:disabled {
   opacity: 1;
   cursor: not-allowed;

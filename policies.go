@@ -125,6 +125,11 @@ func validPolicyID(id string) bool {
 }
 
 func validatePolicyConfig(c *Config) error {
+	for _, f := range c.Lists {
+		if !slices.Contains([]string{"", "nxdomain", "portal"}, f.SmartResponse) {
+			return errors.New("ongeldig antwoord voor Slim blokkeren")
+		}
+	}
 	if len(c.PolicyProfiles) == 0 || len(c.PolicyProfiles) > 32 || len(c.Schedules) == 0 || len(c.Schedules) > 32 {
 		return errors.New("er zijn 1–32 beleidsprofielen en 1–32 tijdschema's vereist")
 	}

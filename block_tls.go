@@ -232,7 +232,8 @@ func (a *app) setBlockCA(ca *blockCA) {
 
 func (a *app) blockCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	ca := a.getBlockCA()
-	if a.demo || !a.cfg.cur.Load().Settings.HTTPSPortal || ca == nil {
+	p := a.cfg.cur.Load()
+	if a.demo || !p.Settings.HTTPSPortal || ca == nil {
 		return nil, errors.New("HTTPS-blokkeerpagina staat uit")
 	}
 	if hello == nil || hello.Conn == nil {
@@ -249,7 +250,7 @@ func (a *app) blockCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, er
 	if err != nil {
 		return nil, errors.New("TLS SNI ontbreekt of is ongeldig")
 	}
-	if d := a.cfg.cur.Load().check(host, ip.String()); d.Action != "block" {
+	if !p.Settings.showPortal(p.check(host, ip.String())) {
 		return nil, errors.New("TLS-portaal geeft alleen certificaten uit voor geblokkeerde domeinen")
 	}
 	return ca.certificate(host)

@@ -366,7 +366,7 @@ func (r *resolver) answer(q *dns.Msg, client string) (*dns.Msg, *event) {
 		}
 	}
 	if dec.Action == "block" {
-		m = blocked(q, p.Settings.Response, r.portalIP)
+		m = blocked(q, p.Settings.blockResponse(dec), r.portalIP)
 		ev.Status = "blocked"
 		ev.Reason = dec.Reason
 		ev.Risk = dec.Security

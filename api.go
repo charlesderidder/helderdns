@@ -440,7 +440,7 @@ func (a *app) restoreBackupAPI(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	if config.Settings.Response == "portal" && a.dns.portalIP == nil {
+	if config.Settings.usesPortal() && a.dns.portalIP == nil {
 		fail(w, 400, "de herstelde configuratie vraagt om de HTTP-blokkeerpagina, maar deze installatie heeft geen lokaal IPv4-adres")
 		return
 	}
@@ -717,7 +717,7 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 		if err = s.validate(); err != nil {
 			return err
 		}
-		if s.Response == "portal" && a.dns.portalIP == nil {
+		if s.usesPortal() && a.dns.portalIP == nil {
 			return errors.New("geen IPv4-adres gevonden voor de HTTP-blokkeerpagina; stel HD_BLOCK_IP in")
 		}
 		old := a.cfg.cur.Load().Settings
@@ -812,6 +812,17 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 			if err == nil {
 				a.requestRefresh()
 			}
+		}
+	case "/api/list-response":
+		var x struct {
+			ID       string  `json:"id"`
+			Response *string `json:"response"`
+		}
+		if err = decode(r, &x); err == nil {
+			if x.Response == nil {
+				return errors.New("kies een antwoord voor de lijst")
+			}
+			err = a.cfg.setFeedResponse(x.ID, *x.Response)
 		}
 	case "/api/toggle":
 		var x struct {

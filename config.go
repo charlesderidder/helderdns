@@ -23,7 +23,7 @@ import (
 var buildCommit = "unknown"
 
 const (
-	version      = "1.7.7"
+	version      = "1.7.8"
 	maxFeeds     = 13
 	maxNames     = 1200000
 	fakeFeedURL  = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/fake.txt"
@@ -72,15 +72,16 @@ type Client struct {
 	ScheduleID string `json:"scheduleId,omitempty"`
 }
 type Feed struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	URL      string `json:"url"`
-	Kind     string `json:"kind"`
-	Category string `json:"category"`
-	Enabled  bool   `json:"enabled"`
-	Count    int    `json:"count"`
-	Updated  int64  `json:"updated"`
-	Error    string `json:"error"`
+	SmartResponse string `json:"smartResponse,omitempty"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	URL           string `json:"url"`
+	Kind          string `json:"kind"`
+	Category      string `json:"category"`
+	Enabled       bool   `json:"enabled"`
+	Count         int    `json:"count"`
+	Updated       int64  `json:"updated"`
+	Error         string `json:"error"`
 }
 
 func defaults() Config {
@@ -177,15 +178,33 @@ func cleanIP(x string) (string, error) {
 	}
 	return ip.Unmap().String(), nil
 }
+func (s Settings) usesPortal() bool {
+	return s.Response == "portal" || s.Response == "smart"
+}
+
+func (s Settings) blockResponse(d decision) string {
+	if s.Response != "smart" {
+		return s.Response
+	}
+	if d.list != nil && d.list.Silent {
+		return "nxdomain"
+	}
+	return "portal"
+}
+
+func (s Settings) showPortal(d decision) bool {
+	return d.Action == "block" && s.blockResponse(d) == "portal"
+}
+
 func (s *Settings) validate() error {
 	if !slices.Contains([]int{0, 1, 3, 7, 14, 30}, s.Days) {
 		return errors.New("ongeldige bewaartermijn")
 	}
-	if !slices.Contains([]string{"nxdomain", "zero", "portal"}, s.Response) {
+	if !slices.Contains([]string{"nxdomain", "zero", "portal", "smart"}, s.Response) {
 		return errors.New("ongeldig blokkeerantwoord")
 	}
-	if s.HTTPSPortal && s.Response != "portal" {
-		return errors.New("HTTPS-blokkeerpagina vereist antwoordmodus `portal`")
+	if s.HTTPSPortal && !s.usesPortal() {
+		return errors.New("HTTPS vereist de HelderDNS-blokkeerpagina of Slim blokkeren")
 	}
 	s.PortalTitle = strings.TrimSpace(s.PortalTitle)
 	if s.PortalTitle == "" && s.PortalMessage == "" && !s.PortalShowReason {
@@ -235,6 +254,7 @@ func (s *Settings) validate() error {
 }
 
 type source struct {
+	Silent   bool
 	Name     string
 	Security bool
 	Category string
@@ -354,7 +374,8 @@ func (s *store) compile(c Config, reuse *policy) (*policy, error) {
 		if err != nil {
 			return nil, err
 		}
-		src := &source{Name: f.Name, Security: f.Kind == "security", Category: f.Category, Always: f.Enabled}
+		silent := f.SmartResponse == "nxdomain" || (f.SmartResponse == "" && f.Category == "general" && f.Kind != "security")
+		src := &source{Name: f.Name, Security: f.Kind == "security", Category: f.Category, Always: f.Enabled, Silent: silent}
 		sc := bufio.NewScanner(file)
 		for sc.Scan() {
 			x := sc.Text()
@@ -524,11 +545,11 @@ type decision struct {
 	Action   string `json:"action"`
 	Reason   string `json:"reason"`
 	Security bool   `json:"security"`
-	fromList bool
+	list     *source
 }
 
 func listBlock(src *source) decision {
-	return decision{Action: "block", Reason: src.Name, Security: src.Security, fromList: true}
+	return decision{Action: "block", Reason: src.Name, Security: src.Security, list: src}
 }
 
 func parent(x string) string                         { _, tail, _ := strings.Cut(x, "."); return tail }

@@ -209,7 +209,7 @@ func run() error {
 	}
 	defer a.hist.close()
 	a.dns = newResolver(cfg, a.hist, allow)
-	if !demo && cfg.cur.Load().Settings.Response == "portal" && a.dns.portalIP == nil {
+	if !demo && cfg.cur.Load().Settings.usesPortal() && a.dns.portalIP == nil {
 		return errors.New("blokkeerpagina vereist een bruikbaar IPv4-adres; stel HD_BLOCK_IP in /etc/default/helderdns in")
 	}
 	if demo {
@@ -404,14 +404,14 @@ func selfTestHTTPSBlockPage(dir string) error {
 	}
 	host := ""
 	for _, rule := range p.Rules {
-		if rule.Action == "block" && p.check(rule.Domain, clientIP.String()).Action == "block" {
+		if rule.Action == "block" && p.Settings.showPortal(p.check(rule.Domain, clientIP.String())) {
 			host = rule.Domain
 			break
 		}
 	}
 	if host == "" {
 		for name := range p.byName {
-			if p.check(name, clientIP.String()).Action == "block" {
+			if p.Settings.showPortal(p.check(name, clientIP.String())) {
 				host = name
 				break
 			}

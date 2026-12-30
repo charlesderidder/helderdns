@@ -238,7 +238,7 @@ func (a *app) blockPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := a.cfg.cur.Load()
-	if p.Settings.Response != "portal" || a.dns.portalIP == nil || r.TLS != nil && !p.Settings.HTTPSPortal {
+	if !p.Settings.usesPortal() || a.dns.portalIP == nil || r.TLS != nil && !p.Settings.HTTPSPortal {
 		http.NotFound(w, r)
 		return
 	}
@@ -265,7 +265,7 @@ func (a *app) blockPage(w http.ResponseWriter, r *http.Request) {
 	}
 	client := peer(r.RemoteAddr).String()
 	decision := p.check(domain, client)
-	if decision.Action != "block" {
+	if !p.Settings.showPortal(decision) {
 		http.NotFound(w, r)
 		return
 	}
@@ -290,7 +290,7 @@ func (a *app) blockPage(w http.ResponseWriter, r *http.Request) {
 		body := "Website: " + scheme + "://" + domain
 		if decision.Reason != "" {
 			reason := strings.ReplaceAll(decision.Reason, "\r\n", "\n")
-			if decision.fromList {
+			if decision.list != nil {
 				reason = "De website staat op een blokkeerlijst.\nBlacklist: " + reason
 			}
 			body += "\r\nReden: " + strings.ReplaceAll(reason, "\n", "\r\n")

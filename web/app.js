@@ -783,6 +783,17 @@ function remove(kind, id, name) {
   );
 }
 const pendingToggles = new Map();
+const pendingResponses = new Map();
+function feedResponse(l) {
+  if (S.config.settings.response !== 'smart') return '';
+  const automatic = l.category === 'general' && l.kind !== 'security' ? 'stil' : 'blokkeerpagina';
+  const value = pendingResponses.get(l.id) ?? l.smartResponse ?? '';
+  const choices = { '': 'Automatisch · ' + automatic, nxdomain: 'Stil blokkeren', portal: 'Blokkeerpagina' };
+  if (!S.demo && S.user.role !== 'admin') return chip(choices[value]);
+  return `<label class="feedResponse">Slim blokkeren
+    <select aria-label="Blokkeerantwoord voor ${esc(l.name)}" data-feed-response="${esc(l.id)}"${disabled(pendingResponses.has(l.id))}>${opts(choices, value)}</select>
+  </label>`;
+}
 function feedProgress(id) {
   if (pendingToggles.has(id)) return 'Wijziging opslaan…';
   if (S.feedStatus?.[id] === 'queued') return 'Wacht op domeinscan…';
@@ -810,7 +821,7 @@ function lists() {
           l
         ) => `<div class="feedRow"><span class="circle ${l.kind === 'security' ? 'violet' : 'green'}">${ic(l.kind === 'security' ? 'shield-check' : 'list-checks', 19)}</span>
     <div class="grow"><div class="feedName"><span class="break">${esc(l.name)}</span>${chip(l.kind === 'security' ? 'Veiligheidssignaal' : 'Algemeen', l.kind === 'security' ? 'violet' : 'gray')}${chip(policyCategories[l.category] || (l.category === 'security' ? 'Veiligheid · algemeen' : 'Algemene lijst'))}</div>
-      <span class="url">${esc(l.url)}</span><span class="feedProgress" role="status">${feedProgress(l.id)}</span>${l.error ? `<span class="dangerText">${esc(l.error)}${l.count ? ' · Laatste goede versie behouden.' : ''}</span>` : ''}</div>
+      <span class="url">${esc(l.url)}</span>${feedResponse(l)}<span class="feedProgress" role="status">${feedProgress(l.id)}</span>${l.error ? `<span class="dangerText">${esc(l.error)}${l.count ? ' · Laatste goede versie behouden.' : ''}</span>` : ''}</div>
     <div class="feedTime"><b>${num(l.count)}</b> domeinen <small>${l.updated && !S.demo ? 'Gescand op ' : ''}${stamp(l.updated)}</small></div>
     <input aria-label="Altijd actief: ${esc(l.name)}" title="Altijd actief, los van tijdschema’s" class="switch" type="checkbox" data-toggle="${esc(l.id)}" ${checked(l.enabled)}${disabled(pendingToggles.has(l.id))}>
     ${remove('list', l.id, l.name)}</div>`
@@ -1112,14 +1123,16 @@ async function settings() {
   const dns = `<form id="settings" class="panel pad stack">${titleRow('DNS en filtering', '', 'globe')}
     <label class="field">Upstream DNS-server<select id="upstream" name="upstream">${opts(providers, cfg.upstream)}</select><small>DNS-over-TLS versleutelt de verbinding met de gekozen provider. Daarvoor moet TCP-poort 853 naar buiten open zijn.</small></label>
     <label class="field" id="customField" ${cfg.upstream === 'custom' ? '' : 'hidden'}>IP-adres van de DNS-server<input name="custom" placeholder="192.168.178.2" value="${esc(cfg.custom)}" ${cfg.upstream === 'custom' ? 'required' : ''}><small>Gebruik geen adres dat weer naar HelderDNS doorstuurt.</small></label>
-    <label class="field">Antwoord bij blokkade<select id="response" name="response">${opts({ nxdomain: 'NXDOMAIN · domein bestaat niet', zero: 'Nuladres · 0.0.0.0 of ::', portal: 'HelderDNS-blokkeerpagina' }, cfg.response)}</select><small>Ook bij een HTTP-adres kan je browser eerst HTTPS proberen. Om dan direct de blokkeerpagina te zien, schakel je hieronder HTTPS in en vertrouw je het HelderDNS-rootcertificaat op elk beheerd apparaat.</small></label>
+    <label class="field">Antwoord bij blokkade<select id="response" name="response">${opts({ smart: 'Slim blokkeren', nxdomain: 'NXDOMAIN · domein bestaat niet', zero: 'Nuladres · 0.0.0.0 of ::', portal: 'HelderDNS-blokkeerpagina' }, cfg.response)}</select></label>
+    <div id="smartInfo" ${cfg.response === 'smart' ? '' : 'hidden'}>${notice('Algemene lijsten blokkeren stil met NXDOMAIN. Zo verwijzen advertenties en trackers op die lijsten niet naar je lokale netwerk. Handmatige blokkades, veiligheidslijsten en themalijsten tonen de blokkeerpagina. Na opslaan kun je dit per lijst wijzigen onder <b>Blokkeerlijsten</b>. Een stil geblokkeerd domein toont ook bij direct bezoek geen blokkeerpagina.')}</div>
     <div class="notice warn"><b>iPhone/iPad zonder installatie:</b> kies <b>NXDOMAIN</b>. Een HTTP-blokkeerpagina is alleen zichtbaar bij echte HTTP-sites. Moderne websites gebruiken HTTPS; zonder een vertrouwde HelderDNS-root-CA toont iOS dan bewust een certificaat- of verbindingsfout, geen eigen blokkeerpagina.</div>
-    <div id="portalFields" class="stack" ${cfg.response === 'portal' ? '' : 'hidden'}>
+    <div id="portalFields" class="stack" ${usesPortal(cfg.response) ? '' : 'hidden'}>
+      <small>Ook bij een HTTP-adres kan je browser eerst HTTPS proberen. Om dan direct de blokkeerpagina te zien, schakel je hieronder HTTPS in en vertrouw je het HelderDNS-rootcertificaat op elk beheerd apparaat.</small>
       ${notice(`De pagina luistert op TCP-poort 80. Blokkeer-IP: <b>${esc(S.portalIP || 'geen IPv4-adres gevonden')}</b>. Sta TCP 80 en bij HTTPS ook TCP 443 toe vanaf je LAN.`)}
       <label class="field">Koptekst<input name="portalTitle" maxlength="120" value="${esc(cfg.portalTitle)}" placeholder="Sorry: Je hebt geen toestemming om deze website te bezoeken."></label>
       <label class="field">Bericht en HTML-fragment<textarea name="portalMessage" maxlength="4000" rows="8" placeholder="De website is geblokkeerd.">${esc(cfg.portalMessage)}</textarea><small>Je kunt gewone tekst of basis-HTML gebruiken, zoals &lt;h2&gt;, &lt;p&gt;, &lt;div&gt;, &lt;strong&gt; en inline stijlen voor kleur, achtergrond, kader, afronding en padding. Scripts, formulieren, afbeeldingen en externe CSS worden verwijderd. HTML wordt opgeschoond voordat het wordt getoond.</small></label>
       <label class="checkboxLine"><input name="portalShowReason" type="checkbox"${checked(cfg.portalShowReason)}> Toon de blokkeerreden (regel of lijst)</label><small>De bron van blokkades uit de HaGeZi Fake-domeinenlijst wordt altijd vermeld, zodat duidelijk is waarom zo'n domein is geblokkeerd.</small>
-      <label class="checkboxLine"><input id="httpsPortal" name="httpsPortal" type="checkbox"${checked(cfg.httpsPortal)} ${cfg.response === 'portal' ? '' : 'disabled'}> Toon de HelderDNS-blokkeerpagina ook voor HTTPS (TLS-inspectie)</label>
+      <label class="checkboxLine"><input id="httpsPortal" name="httpsPortal" type="checkbox"${checked(cfg.httpsPortal)} ${usesPortal(cfg.response) ? '' : 'disabled'}> Toon de HelderDNS-blokkeerpagina ook voor HTTPS (TLS-inspectie)</label>
       <div id="blockCAInfo" class="stack" ${cfg.httpsPortal ? '' : 'hidden'}>${notice('Dit is optionele TLS-terminatie voor alleen geblokkeerde hosts. Installeer en vertrouw de lokale HelderDNS-root-CA handmatig op ieder beheerd apparaat. De CA kan technisch certificaten voor andere hostnamen ondertekenen; bescherm de LXC-backup en CA-sleutel. Apps met certificate pinning kunnen weigeren. De wijziging gaat direct na opslaan in.')}
         <strong>${S.httpsPortalListening ? 'HTTPS actief op poort 443. Controleer het certificaat op dit apparaat.' : 'HTTPS is nog niet actief. Sla de instellingen op om de pagina te starten.'}</strong>
         ${S.blockCAFingerprint ? `<p class="smaller">SHA-256 root-CA: <code class="break">${esc(S.blockCAFingerprint)}</code></p><a class="btn" href="/api/block-ca.crt" download>Root-CA-certificaat downloaden</a>` : '<p class="smaller">Sla deze instelling op om de CA aan te maken en de vingerafdruk te tonen.</p>'}
@@ -1268,7 +1281,7 @@ async function load(soft = false) {
       $('[data-action="refresh"]')?.classList.remove('spinning');
       if (['lijsten', 'updates'].includes(page) && S?.updating && !['queued', 'running'].includes(S.updateProgress?.state))
         refreshTimer = setTimeout(() => {
-          if (!dialog.open) load(true);
+          if (!dialog.open && !document.activeElement?.matches('[data-feed-response]')) load(true);
         }, 1000);
     }
   }
@@ -1490,6 +1503,9 @@ async function readReport(file) {
   $('#content').innerHTML =
     tabs('forms', { dns: 'DNS-meldingen', forms: 'Onveilige formulieren' }) + formsPanel();
   toast('Rapport lokaal geopend.');
+}
+function usesPortal(response) {
+  return response === 'portal' || response === 'smart';
 }
 function settingsSubmit(form) {
   const x = Object.fromEntries(new FormData(form));
@@ -1848,8 +1864,9 @@ document.addEventListener('change', async (e) => {
       $('input[name=custom]').required = el.value === 'custom';
     }
     if (el.id === 'response') {
-      $('#portalFields').hidden = el.value !== 'portal';
-      $('input[name="httpsPortal"]').disabled = el.value !== 'portal';
+      $('#smartInfo').hidden = el.value !== 'smart';
+      $('#portalFields').hidden = !usesPortal(el.value);
+      $('input[name="httpsPortal"]').disabled = !usesPortal(el.value);
     }
     if (el.id === 'httpsPortal') $('#blockCAInfo').hidden = !el.checked;
     if (el.hasAttribute('data-account-role')) {
@@ -1860,6 +1877,18 @@ document.addEventListener('change', async (e) => {
       } catch (err) {
         el.value = el.dataset.current;
         throw err;
+      }
+    }
+    if (el.dataset.feedResponse) {
+      const id = el.dataset.feedResponse;
+      pendingResponses.set(id, el.value);
+      el.disabled = true;
+      try {
+        await request('list-response', { id, response: el.value });
+        toast('Blokkeerantwoord opgeslagen.');
+      } finally {
+        pendingResponses.delete(id);
+        await load(true);
       }
     }
     if (el.dataset.toggle) {

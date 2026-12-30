@@ -8,6 +8,8 @@ import (
 func TestConfigBackupEncryptsAndRoundTrips(t *testing.T) {
 	cfg := defaults()
 	cfg.Settings.HTTPSPortal = true
+	cfg.Settings.Response = "smart"
+	cfg.Lists[0].SmartResponse = "portal"
 	cfg.Clients["192.168.178.20"] = Client{Name: "Test-laptop", Kind: "laptop", ScheduleID: "thuis"}
 	cfg.Rules = append(cfg.Rules, Rule{Domain: "blocked.example", Action: "block", Sub: true})
 	password := "a-long-backup-passphrase"
@@ -27,6 +29,9 @@ func TestConfigBackupEncryptsAndRoundTrips(t *testing.T) {
 	}
 	if got.Lists[0].Count != 0 || got.Lists[0].ID == cfg.Lists[0].ID {
 		t.Fatal("feed caches must be reset and get safe new IDs on restore")
+	}
+	if got.Settings.Response != "smart" || got.Lists[0].SmartResponse != "portal" {
+		t.Fatal("smart blocking settings not restored")
 	}
 	if len(got.PolicyProfiles) != len(cfg.PolicyProfiles) || len(got.Schedules) != len(cfg.Schedules) || got.Clients["192.168.178.20"].ScheduleID != "thuis" {
 		t.Fatal("policy profiles, schedules or device assignment were not backed up")

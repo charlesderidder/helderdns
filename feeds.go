@@ -180,6 +180,18 @@ func (s *store) addFeed(f Feed) error {
 		return nil
 	})
 }
+func (s *store) setFeedResponse(id, response string) error {
+	return s.update(true, func(c *Config) error {
+		for i, l := range c.Lists {
+			if l.ID == id {
+				c.Lists[i].SmartResponse = response
+				return nil
+			}
+		}
+		return errors.New("onbekende lijst")
+	})
+}
+
 func (s *store) toggleFeed(id string, on bool) error {
 	return s.update(true, func(c *Config) error {
 		for i, l := range c.Lists {
