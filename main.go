@@ -194,13 +194,6 @@ func run() error {
 		if a.auth, err = loadAuth(dir); err != nil {
 			return fmt.Errorf("beheer niet ingesteld; gebruik helderdns init: %w", err)
 		}
-		if cfg.cur.Load().Settings.HTTPSPortal {
-			ca, caErr := ensureBlockCA(dir)
-			if caErr != nil {
-				return caErr
-			}
-			a.setBlockCA(ca)
-		}
 	}
 	allow, err := newACL(env("HD_LAN", privateLAN))
 	if err != nil {
@@ -246,8 +239,6 @@ func (a *app) serve(parent context.Context) error {
 	workerDone := make(chan struct{})
 	var blockWeb *http.Server
 	var blockLn net.Listener
-	var blockTLSWeb *http.Server
-	var blockTLSLn net.Listener
 	if !a.demo {
 		blockLn, err = net.Listen("tcp", env("HD_BLOCK_WEB", ":80"))
 		if err != nil {
@@ -256,24 +247,14 @@ func (a *app) serve(parent context.Context) error {
 		defer blockLn.Close()
 		blockWeb = &http.Server{Handler: http.HandlerFunc(a.blockPage), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
 		go func() { failures <- blockWeb.Serve(blockLn) }()
-		if a.cfg.cur.Load().Settings.HTTPSPortal {
-			if err = validateBlockHTTPSAddr(); err != nil {
-				return err
-			}
-			if a.getBlockCA() == nil {
-				return errors.New("HTTPS-blokkeer-CA ontbreekt; schakel de functie uit of herstel de CA")
-			}
-			blockTLSLn, err = net.Listen("tcp", blockHTTPSAddr())
-			if err != nil {
-				return fmt.Errorf("HTTPS-blokkeerpagina op %s: %w", blockHTTPSAddr(), err)
-			}
-			defer blockTLSLn.Close()
-			tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: a.blockCertificate}
-			blockTLSWeb = &http.Server{Handler: http.HandlerFunc(a.blockPage), TLSConfig: tlsConfig, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 8 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192}
-			a.blockTLSActive.Store(true)
-			tlsLn := tls.NewListener(netutil.LimitListener(blockTLSLn, 128), tlsConfig)
-			go func() { failures <- blockTLSWeb.Serve(tlsLn) }()
+		if err = a.configureBlockTLS(a.cfg.cur.Load().Settings.HTTPSPortal, nil); err != nil {
+			return err
 		}
+		defer func() {
+			a.mutate.Lock()
+			defer a.mutate.Unlock()
+			a.stopBlockTLS()
+		}()
 		dnsAddr := env("HD_DNS", ":53")
 		udp, err := net.ListenPacket("udp", dnsAddr)
 		if err != nil {
@@ -296,9 +277,6 @@ func (a *app) serve(parent context.Context) error {
 		go func() { failures <- web.ServeTLS(ln, crt, key) }()
 		go func() { defer close(workerDone); a.feedLoop(ctx) }()
 		log.Printf("HelderDNS %s · DNS %s (UDP/TCP), HTTP-blokkade :80, HTTPS-dashboard %s", version, dnsAddr, addr)
-		if blockTLSWeb != nil {
-			log.Printf("HTTPS-blokkeerpagina actief op %s (root-CA vereist op clients)", blockHTTPSAddr())
-		}
 	} else {
 		go func() { failures <- web.Serve(ln) }()
 		go func() { defer close(workerDone); a.demoLoop(ctx) }()
@@ -317,10 +295,6 @@ func (a *app) serve(parent context.Context) error {
 	_ = web.Shutdown(shut)
 	if blockWeb != nil {
 		_ = blockWeb.Shutdown(shut)
-	}
-	if blockTLSWeb != nil {
-		_ = blockTLSWeb.Shutdown(shut)
-		a.blockTLSActive.Store(false)
 	}
 	<-workerDone
 	return err

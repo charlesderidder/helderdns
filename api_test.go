@@ -323,7 +323,10 @@ func TestWebAuthPrivacyAndConfig(t *testing.T) {
 	a.dns.portalIP = nil
 	req("/api/settings", `{"days":0,"upstream":"quad9","cache":true,"response":"portal","custom":""}`, origin, 400)
 	a.dns.portalIP = net.ParseIP("192.0.2.55")
-	a.blockTLSActive.Store(true) // The test app has no listener; model a previously bound HTTPS port.
+	portalLn, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	a.startBlockTLS(portalLn)
+	t.Cleanup(a.stopBlockTLS)
 	req("/api/settings", `{"days":0,"upstream":"quad9","cache":true,"response":"portal","custom":"","portalTitle":"Geblokkeerd","portalMessage":"Test","portalShowReason":false,"httpsPortal":true}`, origin, 200)
 	caReply := req("/api/block-ca.crt", "", origin, 200)
 	if !strings.Contains(caReply.Body.String(), "BEGIN CERTIFICATE") || strings.Contains(caReply.Body.String(), "PRIVATE KEY") {

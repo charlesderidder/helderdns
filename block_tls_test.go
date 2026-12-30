@@ -73,15 +73,12 @@ func TestBlockCertificateOnlyForBlockedLANNames(t *testing.T) {
 	cfg := testStore(t)
 	must(t, cfg.rule(Rule{Domain: "blocked.example", Action: "block", Sub: true}))
 	must(t, cfg.update(false, func(c *Config) error { c.Settings.Response = "portal"; c.Settings.HTTPSPortal = true; return nil }))
-	hist, err := openHistory(cfg.dir, 7)
-	must(t, err)
-	t.Cleanup(hist.close)
 	allow, err := newACL("192.168.178.0/24")
 	must(t, err)
-	dns := newResolver(cfg, hist, allow)
+	dns := newResolver(cfg, nil, allow)
 	ca, err := ensureBlockCA(cfg.dir)
 	must(t, err)
-	a := &app{cfg: cfg, hist: hist, dns: dns}
+	a := &app{cfg: cfg, dns: dns}
 	a.setBlockCA(ca)
 	remote := remoteConn{remote: &net.TCPAddr{IP: net.ParseIP("192.168.178.20"), Port: 43210}}
 	cert, err := a.blockCertificate(&tls.ClientHelloInfo{ServerName: "blocked.example", Conn: remote})
@@ -106,14 +103,11 @@ func TestHTTPSBlockPageChecksSNIAndDoesNotReflectPathOrQuery(t *testing.T) {
 		c.Settings.PortalShowReason = true
 		return nil
 	}))
-	hist, err := openHistory(cfg.dir, 7)
-	must(t, err)
-	t.Cleanup(hist.close)
 	allow, err := newACL("192.168.178.0/24")
 	must(t, err)
-	dns := newResolver(cfg, hist, allow)
+	dns := newResolver(cfg, nil, allow)
 	dns.portalIP = net.ParseIP("192.168.178.10")
-	a := &app{cfg: cfg, hist: hist, dns: dns, start: time.Now()}
+	a := &app{cfg: cfg, dns: dns, start: time.Now()}
 	r := httptest.NewRequest("GET", "https://blocked.example/login?token=secret", nil)
 	r.RemoteAddr = "192.168.178.20:43210"
 	r.TLS = &tls.ConnectionState{ServerName: "blocked.example"}
@@ -136,23 +130,18 @@ func TestHTTPSBlockListenerTrustedClientRoundTrip(t *testing.T) {
 	cfg := testStore(t)
 	must(t, cfg.rule(Rule{Domain: "blocked.example", Action: "block", Sub: true}))
 	must(t, cfg.update(false, func(c *Config) error { c.Settings.Response = "portal"; c.Settings.HTTPSPortal = true; return nil }))
-	hist, err := openHistory(cfg.dir, 7)
-	must(t, err)
-	t.Cleanup(hist.close)
 	allow, err := newACL("192.168.178.0/24")
 	must(t, err)
-	dns := newResolver(cfg, hist, allow)
+	dns := newResolver(cfg, nil, allow)
 	dns.portalIP = net.ParseIP("192.168.178.10")
 	ca, err := ensureBlockCA(cfg.dir)
 	must(t, err)
-	a := &app{cfg: cfg, hist: hist, dns: dns, start: time.Now()}
+	a := &app{cfg: cfg, dns: dns, start: time.Now()}
 	a.setBlockCA(ca)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	must(t, err)
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: a.blockCertificate}
-	server := &http.Server{Handler: http.HandlerFunc(a.blockPage), TLSConfig: tlsConfig, ReadHeaderTimeout: time.Second}
-	go func() { _ = server.Serve(tls.NewListener(listener, tlsConfig)) }()
-	t.Cleanup(func() { _ = server.Close() })
+	a.startBlockTLS(listener)
+	t.Cleanup(a.stopBlockTLS)
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(ca.pemBytes()) {
 		t.Fatal("could not trust test root")
@@ -169,7 +158,31 @@ func TestHTTPSBlockListenerTrustedClientRoundTrip(t *testing.T) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	must(t, err)
-	if resp.StatusCode != http.StatusUnavailableForLegalReasons || !strings.Contains(string(body), fakeFeedName) && !strings.Contains(string(body), "Regel: blocked.example") || strings.Contains(string(body), "secret") {
+	if !strings.Contains(string(body), "Sorry: Je hebt geen toestemming om deze website te bezoeken.") || resp.StatusCode != http.StatusUnavailableForLegalReasons || !strings.Contains(string(body), fakeFeedName) && !strings.Contains(string(body), "Regel: blocked.example") || strings.Contains(string(body), "secret") {
 		t.Fatalf("unexpected HTTPS block response: status=%d body=%s", resp.StatusCode, body)
+	}
+	if err := a.configureBlockTLS(false, func() error { return io.ErrUnexpectedEOF }); err == nil || a.blockTLS.Load() == nil {
+		t.Fatal("failed save must leave HTTPS running")
+	}
+	must(t, a.configureBlockTLS(false, func() error {
+		return cfg.update(false, func(c *Config) error { c.Settings.HTTPSPortal = false; return nil })
+	}))
+	if a.blockTLS.Load() != nil {
+		t.Fatal("HTTPS still active after disabling")
+	}
+	rebound, err := net.Listen("tcp", listener.Addr().String())
+	must(t, err)
+	_ = rebound.Close()
+}
+
+func TestBlockTLSInvalidPortDoesNotSave(t *testing.T) {
+	t.Setenv("HD_BLOCK_HTTPS", "127.0.0.1:8443")
+	a := &app{}
+	err := a.configureBlockTLS(true, func() error {
+		t.Fatal("settings saved despite invalid port")
+		return nil
+	})
+	if err == nil || a.blockTLS.Load() != nil {
+		t.Fatal("expected port validation failure")
 	}
 }

@@ -74,6 +74,36 @@ func TestRulesAndSnapshots(t *testing.T) {
 		t.Error(d)
 	}
 }
+func TestFeedToggleQueue(t *testing.T) {
+	cfg := testStore(t)
+	a := &app{cfg: cfg, refresh: make(chan struct{}, 1)}
+	lists := cfg.cur.Load().Lists
+	first, second := lists[0].ID, lists[1].ID
+	a.queueFeeds(second, true)
+	a.queueFeeds(second, true)
+	if status := a.feeds.status(); len(status) != 1 || status[second] != "queued" {
+		t.Fatalf("one toggle should only queue its own list: %v", status)
+	}
+	l, ok := a.nextFeed()
+	if !ok || l.ID != second || a.feeds.status()[second] != "scanning" {
+		t.Fatal("expected second list to be scanned")
+	}
+	a.queueFeeds(second, true)
+	if _, ok := a.nextFeed(); ok || len(a.feeds.status()) != 0 {
+		t.Fatal("active scan was duplicated or not cleared")
+	}
+	a.requestRefresh()
+	a.queueFeeds(second, true)
+	if l, ok := a.nextFeed(); !ok || l.ID != second {
+		t.Fatal("newly enabled list should precede background updates")
+	}
+	must(t, cfg.toggleFeed(first, false))
+	a.queueFeeds(first, true)
+	if a.feeds.status()[first] != "" {
+		t.Fatal("disabled list still queued")
+	}
+}
+
 func TestFeedParsingAndFailure(t *testing.T) {
 	data, n, err := parseFeed(strings.NewReader("# Comment\n0.0.0.0 BLOCK.example trailing.test # comment\n127.0.0.1 localhost\n::1 block.example\n||track.example^\n@@||ok.test^\n!test\nsub.test\n*.ignored.test\n"))
 	must(t, err)

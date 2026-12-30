@@ -11,14 +11,11 @@ import (
 func TestBlockPageRendersOnlyForBlockedLANHost(t *testing.T) {
 	cfg := testStore(t)
 	must(t, cfg.rule(Rule{Domain: "blocked.test", Action: "block", Sub: true}))
-	hist, err := openHistory(cfg.dir, 7)
-	must(t, err)
-	t.Cleanup(hist.close)
 	allow, err := newACL(privateLAN)
 	must(t, err)
-	dns := newResolver(cfg, hist, allow)
+	dns := newResolver(cfg, nil, allow)
 	dns.portalIP = net.ParseIP("192.0.2.44")
-	a := &app{cfg: cfg, hist: hist, dns: dns, start: time.Now()}
+	a := &app{cfg: cfg, dns: dns, start: time.Now()}
 	must(t, cfg.update(false, func(c *Config) error { c.Settings.Response = "portal"; return nil }))
 	r := httptest.NewRequest("GET", "http://blocked.test/secret?q=one", nil)
 	r.RemoteAddr = "192.168.178.20:4242"

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -221,41 +222,102 @@ func (s *store) publish(id string, data []byte, count int, downloadErr error) er
 	})
 }
 
-// A capacity-one queue coalesces manual updates. Only one download at a time.
-func (a *app) requestRefresh() {
+// The wake-up channel may coalesce signals, but each requested list keeps
+// its place until the worker starts it. Only one download runs at a time.
+type feedQueue struct {
+	mu      sync.Mutex
+	waiting []string
+	current string
+}
+
+func (q *feedQueue) status() map[string]string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	status := make(map[string]string, len(q.waiting)+1)
+	for _, id := range q.waiting {
+		status[id] = "queued"
+	}
+	if q.current != "" {
+		status[q.current] = "scanning"
+	}
+	return status
+}
+
+func (a *app) requestRefresh() { a.queueFeeds("", true) }
+
+func (a *app) queueFeeds(target string, force bool) {
+	q := &a.feeds
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	config := a.cfg.cur.Load().Config
+	active := config.activeCategories()
+	for _, l := range config.Lists {
+		if target != "" && l.ID != target {
+			continue
+		}
+		if !l.Enabled && !active[l.Category] {
+			q.waiting = slices.DeleteFunc(q.waiting, func(id string) bool { return id == l.ID })
+			continue
+		}
+		if l.ID == q.current || (!force && time.Since(time.Unix(l.Updated, 0)) < 24*time.Hour) {
+			continue
+		}
+		if target != "" {
+			if !l.Enabled {
+				continue
+			}
+			// A newly enabled list goes ahead of routine background updates.
+			q.waiting = slices.DeleteFunc(q.waiting, func(id string) bool { return id == l.ID })
+			q.waiting = slices.Insert(q.waiting, 0, l.ID)
+		} else if !slices.Contains(q.waiting, l.ID) {
+			q.waiting = append(q.waiting, l.ID)
+		}
+	}
 	select {
 	case a.refresh <- struct{}{}:
 	default:
 	}
 }
+
+func (a *app) nextFeed() (Feed, bool) {
+	q := &a.feeds
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.current = ""
+	config := a.cfg.cur.Load().Config
+	for len(q.waiting) > 0 {
+		id := q.waiting[0]
+		q.waiting = q.waiting[1:]
+		for _, l := range config.Lists {
+			if l.ID == id && (l.Enabled || config.categoryUsed(l.Category)) {
+				q.current = id
+				return l, true
+			}
+		}
+	}
+	return Feed{}, false
+}
+
 func (a *app) feedLoop(ctx context.Context) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
-	force := false
+	a.queueFeeds("", false)
 	for {
-		a.busy.Store(true)
-		config := a.cfg.cur.Load().Config
-		activeCategories := config.activeCategories()
-		for _, l := range config.Lists {
-			if (!l.Enabled && !activeCategories[l.Category]) || (!force && time.Since(time.Unix(l.Updated, 0)) < 24*time.Hour) {
-				continue
-			}
-			data, n, err := download(ctx, l.URL)
-			if ctx.Err() != nil {
-				return
-			}
-			if e := a.cfg.publish(l.ID, data, n, err); e != nil {
-				log.Printf("lijst opslaan mislukt: %v", e)
-			}
-		}
-		a.busy.Store(false)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			force = false
+			a.queueFeeds("", false)
 		case <-a.refresh:
-			force = true
+			for l, ok := a.nextFeed(); ok; l, ok = a.nextFeed() {
+				data, n, err := download(ctx, l.URL)
+				if ctx.Err() != nil {
+					return
+				}
+				if e := a.cfg.publish(l.ID, data, n, err); e != nil {
+					log.Printf("lijst opslaan mislukt: %v", e)
+				}
+			}
 		}
 	}
 }

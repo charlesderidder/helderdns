@@ -1,13 +1,75 @@
 package main
 
 import (
+	"crypto/tls"
+	"html"
 	"net"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestBlockMailDraft(t *testing.T) {
+	cfg := testStore(t)
+	must(t, cfg.rule(Rule{Domain: "blocked.test", Action: "block", Sub: true}))
+	for _, feed := range cfg.cur.Load().Lists {
+		if feed.Name == "StevenBlack · Unified" {
+			must(t, cfg.publish(feed.ID, []byte("ad.twinrdengine.com\n"), 1, nil))
+			break
+		}
+	}
+	allow, err := newACL(privateLAN)
+	must(t, err)
+	a := &app{cfg: cfg, dns: newResolver(cfg, nil, allow)}
+	a.dns.portalIP = net.ParseIP("192.0.2.44")
+	for _, tc := range []struct {
+		scheme string
+		host   string
+		show   bool
+		want   string
+	}{
+		{"https", "blocked.test", true, "Website: https://blocked.test\r\nReden: Regel: blocked.test"},
+		{"http", "blocked.test", true, "Website: http://blocked.test\r\nReden: Regel: blocked.test"},
+		{"https", "blocked.test", false, "Website: https://blocked.test"},
+		{"https", "ad.twinrdengine.com", true, "Website: https://ad.twinrdengine.com\r\nReden: De website staat op een blokkeerlijst.\r\nBlacklist: StevenBlack · Unified"},
+		{"https", "ad.twinrdengine.com", false, "Website: https://ad.twinrdengine.com"},
+	} {
+		must(t, cfg.update(false, func(c *Config) error {
+			c.Settings.Response = "portal"
+			c.Settings.HTTPSPortal = true
+			c.Settings.PortalShowReason = tc.show
+			c.Settings.PortalMessage = `<a href="mailto:admin@example.org?SUBJECT=Reactie">beheerder</a>`
+			return nil
+		}))
+		r := httptest.NewRequest("GET", tc.scheme+"://"+tc.host+"/private?token=secret", nil)
+		r.RemoteAddr = "192.168.178.20:4242"
+		if tc.scheme == "https" {
+			r.TLS = &tls.ConnectionState{ServerName: tc.host}
+		}
+		w := httptest.NewRecorder()
+		a.blockPage(w, r)
+		_, after, _ := strings.Cut(w.Body.String(), `href="`)
+		link, _, _ := strings.Cut(after, `"`)
+		u, err := url.Parse(html.UnescapeString(link))
+		must(t, err)
+		if w.Code != 451 || u.Scheme != "mailto" || u.Opaque != "admin@example.org" || u.Query().Get("SUBJECT") != "Reactie" || u.Query().Get("body") != tc.want {
+			t.Fatalf("unexpected block mail link for %s (status %d): %s", tc.host, w.Code, link)
+		}
+	}
+}
+
+func TestBlockMailPreservesDraftAndEncodesReason(t *testing.T) {
+	body := "Reden: café &bcc=example+test #1"
+	link := blockMailHref("mailto:admin@example.org?BODY=Hallo%20beheerder", body)
+	u, err := url.Parse(link)
+	must(t, err)
+	if len(u.Query()) != 1 || strings.Contains(link, "+") || u.Query().Get("body") != "Hallo beheerder\r\n\r\n"+body {
+		t.Fatal(link)
+	}
+}
 
 func TestSanitizedBlockHTMLKeepsBasicLayoutAndDropsActiveContent(t *testing.T) {
 	input := `<section style="padding:18px;background-color:#f5f6f8;border:1px solid #d8dce3;border-radius:8px"><h2>Geblokkeerd</h2><p>Neem contact op.</p><script>alert(1)</script><img src="https://tracker.invalid/a" onerror="alert(2)"><a href="javascript:alert(3)" onclick="alert(4)">link</a></section>`

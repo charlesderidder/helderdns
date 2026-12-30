@@ -23,7 +23,7 @@ import (
 var buildCommit = "unknown"
 
 const (
-	version      = "1.7.5"
+	version      = "1.7.6"
 	maxFeeds     = 13
 	maxNames     = 1200000
 	fakeFeedURL  = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/fake.txt"
@@ -524,16 +524,21 @@ type decision struct {
 	Action   string `json:"action"`
 	Reason   string `json:"reason"`
 	Security bool   `json:"security"`
+	fromList bool
+}
+
+func listBlock(src *source) decision {
+	return decision{Action: "block", Reason: src.Name, Security: src.Security, fromList: true}
 }
 
 func parent(x string) string                         { _, tail, _ := strings.Cut(x, "."); return tail }
 func (p *policy) check(name, client string) decision { return p.checkAt(name, client, time.Now()) }
 func (p *policy) checkAt(name, client string, now time.Time) decision {
 	if p.PausedUntil > now.Unix() {
-		return decision{"allow", "Filter gepauzeerd", false}
+		return decision{Action: "allow", Reason: "Filter gepauzeerd"}
 	}
 	if p.Clients[client].Bypass {
-		return decision{"allow", "Apparaat uitgezonderd", false}
+		return decision{Action: "allow", Reason: "Apparaat uitgezonderd"}
 	}
 	profile := p.profileAt(client, now)
 	var allowRule *decision
@@ -544,7 +549,7 @@ func (p *policy) checkAt(name, client string, now time.Time) decision {
 				if scope != "" {
 					msg = "Apparaatregel: "
 				}
-				matched := decision{r.Action, msg + d, false}
+				matched := decision{Action: r.Action, Reason: msg + d}
 				if r.Action == "block" {
 					return matched
 				}
@@ -565,11 +570,8 @@ func (p *policy) checkAt(name, client string, now time.Time) decision {
 			if !src.Always && !slices.Contains(profile.Categories, src.Category) {
 				continue
 			}
-			if allowRule != nil && !profile.AllowWins && !src.Always {
-				return decision{"block", src.Name, src.Security}
-			}
-			if src.Security {
-				return decision{"block", src.Name, true}
+			if src.Security || (allowRule != nil && !profile.AllowWins && !src.Always) {
+				return listBlock(src)
 			}
 			if match == nil {
 				match = src
@@ -577,10 +579,10 @@ func (p *policy) checkAt(name, client string, now time.Time) decision {
 		}
 	}
 	if match != nil {
-		return decision{"block", match.Name, false}
+		return listBlock(match)
 	}
 	if allowRule != nil {
 		return *allowRule
 	}
-	return decision{"pass", "Geen blokkeerregel", false}
+	return decision{Action: "pass", Reason: "Geen blokkeerregel"}
 }

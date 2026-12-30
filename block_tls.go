@@ -13,13 +13,17 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/netutil"
 )
 
 const blockCARootName = "HelderDNS HTTPS Block Page Root CA"
@@ -261,13 +265,70 @@ func validateBlockHTTPSAddr() error {
 	return nil
 }
 
-func probeBlockHTTPSAddr() error {
-	if err := validateBlockHTTPSAddr(); err != nil {
-		return err
+type portalServer struct {
+	server *http.Server
+	ln     net.Listener
+}
+
+// Called at startup or with a.mutate held. Bind before committing settings.
+func (a *app) configureBlockTLS(enabled bool, save func() error) error {
+	var ln net.Listener
+	if enabled && !a.demo && a.blockTLS.Load() == nil {
+		if err := validateBlockHTTPSAddr(); err != nil {
+			return err
+		}
+		var err error
+		ln, err = net.Listen("tcp", blockHTTPSAddr())
+		if err != nil {
+			return fmt.Errorf("TCP-poort 443 is niet beschikbaar voor de HTTPS-blokkeerpagina: %w", err)
+		}
+		defer func() {
+			if ln != nil {
+				_ = ln.Close()
+			}
+		}()
 	}
-	ln, err := net.Listen("tcp", blockHTTPSAddr())
-	if err != nil {
-		return fmt.Errorf("TCP-poort 443 is niet beschikbaar voor de HTTPS-blokkeerpagina: %w", err)
+	if enabled && !a.demo && a.getBlockCA() == nil {
+		ca, err := ensureBlockCA(a.cfg.dir)
+		if err != nil {
+			return fmt.Errorf("HTTPS-blokkeer-CA kan niet worden ingesteld: %w", err)
+		}
+		a.setBlockCA(ca)
 	}
-	return ln.Close()
+	if save != nil {
+		if err := save(); err != nil {
+			return err
+		}
+	}
+	if !enabled {
+		a.stopBlockTLS()
+	} else if ln != nil {
+		a.startBlockTLS(ln)
+		ln = nil // ownership transferred to the server
+	}
+	return nil
+}
+
+func (a *app) startBlockTLS(ln net.Listener) {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: a.blockCertificate}
+	server := &http.Server{Handler: http.HandlerFunc(a.blockPage), TLSConfig: cfg,
+		ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second,
+		WriteTimeout: 8 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192}
+	p := &portalServer{server, ln}
+	a.blockTLS.Store(p)
+	log.Printf("HTTPS-blokkeerpagina actief op %s (root-CA vereist op clients)", ln.Addr())
+	go func() {
+		err := server.Serve(tls.NewListener(netutil.LimitListener(ln, 128), cfg))
+		if a.blockTLS.CompareAndSwap(p, nil) {
+			log.Printf("HTTPS-blokkeerpagina gestopt: %v", err)
+			_ = server.Close()
+		}
+	}()
+}
+
+func (a *app) stopBlockTLS() {
+	if p := a.blockTLS.Swap(nil); p != nil {
+		_ = p.server.Close()
+		_ = p.ln.Close() // Serve may not have registered the listener yet.
+	}
 }

@@ -780,8 +780,15 @@ function remove(kind, id, name) {
     'bare remove'
   );
 }
+const pendingToggles = new Map();
+function feedProgress(id) {
+  if (pendingToggles.has(id)) return 'Wijziging opslaan…';
+  if (S.feedStatus?.[id] === 'queued') return 'Wacht op domeinscan…';
+  if (S.feedStatus?.[id] === 'scanning') return 'Lijst downloaden en domeinen scannen…';
+  return '';
+}
 function lists() {
-  const lists = S.config.lists,
+  const lists = S.config.lists.map((l) => ({ ...l, enabled: pendingToggles.get(l.id) ?? l.enabled })),
     enabled = lists.filter((l) => l.enabled),
     usedCategories = new Set();
   for (const schedule of S.config.schedules || []) {
@@ -801,9 +808,9 @@ function lists() {
           l
         ) => `<div class="feedRow"><span class="circle ${l.kind === 'security' ? 'violet' : 'green'}">${ic(l.kind === 'security' ? 'shield-check' : 'list-checks', 19)}</span>
     <div class="grow"><div class="feedName"><span class="break">${esc(l.name)}</span>${chip(l.kind === 'security' ? 'Veiligheidssignaal' : 'Algemeen', l.kind === 'security' ? 'violet' : 'gray')}${chip(policyCategories[l.category] || (l.category === 'security' ? 'Veiligheid · algemeen' : 'Algemene lijst'))}</div>
-      <span class="url">${esc(l.url)}</span>${l.error ? `<span class="dangerText">${esc(l.error)}${l.count ? ' · Laatste goede versie behouden.' : ''}</span>` : ''}</div>
-    <div class="feedTime"><b>${num(l.count)}</b> domeinen <small>${stamp(l.updated)}</small></div>
-    <input aria-label="Altijd actief: ${esc(l.name)}" title="Altijd actief, los van tijdschema’s" class="switch" type="checkbox" data-toggle="${esc(l.id)}" ${checked(l.enabled)}>
+      <span class="url">${esc(l.url)}</span><span class="feedProgress" role="status">${feedProgress(l.id)}</span>${l.error ? `<span class="dangerText">${esc(l.error)}${l.count ? ' · Laatste goede versie behouden.' : ''}</span>` : ''}</div>
+    <div class="feedTime"><b>${num(l.count)}</b> domeinen <small>${l.updated && !S.demo ? 'Gescand op ' : ''}${stamp(l.updated)}</small></div>
+    <input aria-label="Altijd actief: ${esc(l.name)}" title="Altijd actief, los van tijdschema’s" class="switch" type="checkbox" data-toggle="${esc(l.id)}" ${checked(l.enabled)}${disabled(pendingToggles.has(l.id))}>
     ${remove('list', l.id, l.name)}</div>`
       )
       .join('') ||
@@ -1119,17 +1126,19 @@ async function settings() {
   const dns = `<form id="settings" class="panel pad stack">${titleRow('DNS en filtering', '', 'globe')}
     <label class="field">Upstream DNS-server<select id="upstream" name="upstream">${opts(providers, cfg.upstream)}</select><small>DNS-over-TLS versleutelt de verbinding met de gekozen provider. Daarvoor moet TCP-poort 853 naar buiten open zijn.</small></label>
     <label class="field" id="customField" ${cfg.upstream === 'custom' ? '' : 'hidden'}>IP-adres van de DNS-server<input name="custom" placeholder="192.168.178.2" value="${esc(cfg.custom)}" ${cfg.upstream === 'custom' ? 'required' : ''}><small>Gebruik geen adres dat weer naar HelderDNS doorstuurt.</small></label>
-    <label class="field">Antwoord bij blokkade<select id="response" name="response">${opts({ nxdomain: 'NXDOMAIN · domein bestaat niet', zero: 'Nuladres · 0.0.0.0 of ::', portal: 'HelderDNS-blokkeerpagina · HTTP' }, cfg.response)}</select><small>Standaard is alleen de HTTP-blokkeerpagina actief. Optioneel kun je hieronder HTTPS-TLS-terminatie voor uitsluitend geblokkeerde hosts inschakelen; dit vereist expliciete clienttrust voor de HelderDNS-root-CA.</small></label>
+    <label class="field">Antwoord bij blokkade<select id="response" name="response">${opts({ nxdomain: 'NXDOMAIN · domein bestaat niet', zero: 'Nuladres · 0.0.0.0 of ::', portal: 'HelderDNS-blokkeerpagina' }, cfg.response)}</select><small>Ook bij een HTTP-adres kan je browser eerst HTTPS proberen. Om dan direct de blokkeerpagina te zien, schakel je hieronder HTTPS in en vertrouw je het HelderDNS-rootcertificaat op elk beheerd apparaat.</small></label>
     <div class="notice warn"><b>iPhone/iPad zonder installatie:</b> kies <b>NXDOMAIN</b>. Een HTTP-blokkeerpagina is alleen zichtbaar bij echte HTTP-sites. Moderne websites gebruiken HTTPS; zonder een vertrouwde HelderDNS-root-CA toont iOS dan bewust een certificaat- of verbindingsfout, geen eigen blokkeerpagina.</div>
     <div id="portalFields" class="stack" ${cfg.response === 'portal' ? '' : 'hidden'}>
-      ${notice(`De pagina luistert op TCP-poort 80. Blokkeer-IP: <b>${esc(S.portalIP || 'geen IPv4-adres gevonden')}</b>. Sta TCP 80 vanaf je LAN toe. DNS kan alleen naar een lokaal IP verwijzen; HTTPS-sites kunnen hun eigen pagina niet door deze HTTP-melding vervangen.`)}
+      ${notice(`De pagina luistert op TCP-poort 80. Blokkeer-IP: <b>${esc(S.portalIP || 'geen IPv4-adres gevonden')}</b>. Sta TCP 80 en bij HTTPS ook TCP 443 toe vanaf je LAN.`)}
       <label class="field">Koptekst<input name="portalTitle" maxlength="120" value="${esc(cfg.portalTitle)}" placeholder="Sorry: Je hebt geen toestemming om deze website te bezoeken."></label>
       <label class="field">Bericht en HTML-fragment<textarea name="portalMessage" maxlength="4000" rows="8" placeholder="De website is geblokkeerd.">${esc(cfg.portalMessage)}</textarea><small>Je kunt gewone tekst of basis-HTML gebruiken, zoals &lt;h2&gt;, &lt;p&gt;, &lt;div&gt;, &lt;strong&gt; en inline stijlen voor kleur, achtergrond, kader, afronding en padding. Scripts, formulieren, afbeeldingen en externe CSS worden verwijderd. HTML wordt opgeschoond voordat het wordt getoond.</small></label>
       <label class="checkboxLine"><input name="portalShowReason" type="checkbox"${checked(cfg.portalShowReason)}> Toon de blokkeerreden (regel of lijst)</label><small>De bron van blokkades uit de HaGeZi Fake-domeinenlijst wordt altijd vermeld, zodat duidelijk is waarom zo'n domein is geblokkeerd.</small>
       <label class="checkboxLine"><input id="httpsPortal" name="httpsPortal" type="checkbox"${checked(cfg.httpsPortal)} ${cfg.response === 'portal' ? '' : 'disabled'}> Toon de HelderDNS-blokkeerpagina ook voor HTTPS (TLS-inspectie)</label>
-      <div id="blockCAInfo" class="stack" ${cfg.httpsPortal ? '' : 'hidden'}>${notice('Dit is optionele TLS-terminatie voor alleen geblokkeerde hosts. Installeer en vertrouw de lokale HelderDNS-root-CA handmatig op ieder beheerd apparaat. De CA kan technisch certificaten voor andere hostnamen ondertekenen; bescherm de LXC-backup en CA-sleutel. Apps met certificate pinning kunnen weigeren. De listener start of stopt na een herstart van HelderDNS.')}
+      <div id="blockCAInfo" class="stack" ${cfg.httpsPortal ? '' : 'hidden'}>${notice('Dit is optionele TLS-terminatie voor alleen geblokkeerde hosts. Installeer en vertrouw de lokale HelderDNS-root-CA handmatig op ieder beheerd apparaat. De CA kan technisch certificaten voor andere hostnamen ondertekenen; bescherm de LXC-backup en CA-sleutel. Apps met certificate pinning kunnen weigeren. De wijziging gaat direct na opslaan in.')}
+        <strong>${S.httpsPortalListening ? 'HTTPS actief op poort 443. Controleer het certificaat op dit apparaat.' : 'HTTPS is nog niet actief. Sla de instellingen op om de pagina te starten.'}</strong>
         ${S.blockCAFingerprint ? `<p class="smaller">SHA-256 root-CA: <code class="break">${esc(S.blockCAFingerprint)}</code></p><a class="btn" href="/api/block-ca.crt" download>Root-CA-certificaat downloaden</a>` : '<p class="smaller">Sla deze instelling op om de CA aan te maken en de vingerafdruk te tonen.</p>'}
         <small>Vergelijk de vingerafdruk met <code>helderdns block-ca-fingerprint</code> in de LXC voordat je de CA vertrouwt. Download bevat alleen het publieke certificaat, nooit de private sleutel.</small>
+        <small><b>Windows (Chrome en Edge)</b> · Open na controle <code>certmgr.msc</code> voor je eigen account. Importeer het certificaat onder <b>Vertrouwde basiscertificeringsinstanties → Certificaten</b>. Bij automatische plaatsing kan het onder tussenliggende instanties terechtkomen. Dan blijft de browser waarschuwen.</small>
       </div>
     </div>
     <label class="toggleLine"><span>DNS-cache<small>Bewaar geldige antwoorden tijdelijk in het geheugen.</small></span><input name="cache" class="switch" type="checkbox"${checked(cfg.cache)}></label>
@@ -1271,7 +1280,7 @@ async function load(soft = false) {
       if (page === 'lijsten' && S?.updating)
         refreshTimer = setTimeout(() => {
           if (!dialog.open) load(true);
-        }, 1800);
+        }, 1000);
     }
   }
 }
@@ -1499,8 +1508,7 @@ function settingsSubmit(form) {
   x.cache = !!x.cache;
   x.portalShowReason = !!x.portalShowReason;
   x.httpsPortal = !!x.httpsPortal;
-  const httpsRestartNeeded = x.httpsPortal !== !!S.httpsPortalListening;
-  const save = () => commit('settings', x, httpsRestartNeeded ? 'Instellingen opgeslagen. Herstart HelderDNS om de HTTPS-listener te starten of te stoppen.' : 'Instellingen opgeslagen.');
+  const save = () => commit('settings', x, x.httpsPortal && !S.httpsPortalListening ? 'HTTPS-blokkeerpagina gestart. Controleer het rootcertificaat op elk beheerd apparaat.' : 'Instellingen opgeslagen.');
   if (x.days < S.config.settings.days) {
     confirmAction(
       'Bewaartermijn verkorten',
@@ -1854,17 +1862,18 @@ document.addEventListener('change', async (e) => {
       }
     }
     if (el.dataset.toggle) {
+      const id = el.dataset.toggle, enabled = el.checked;
+      pendingToggles.set(id, enabled);
       el.disabled = true;
+      el.closest('.feedRow').querySelector('.feedProgress').textContent = feedProgress(id);
       try {
-        await commit(
-          'toggle',
-          { id: el.dataset.toggle, enabled: el.checked },
-          el.checked ? 'Lijst ingeschakeld.' : 'Lijst uitgeschakeld.'
-        );
+        await request('toggle', { id, enabled });
+        toast(enabled ? (S.demo ? 'Lijst ingeschakeld.' : 'Lijst ingeschakeld. Domeinscan aangevraagd.') : 'Lijst uitgeschakeld.');
       } catch (err) {
-        el.checked = !el.checked;
-        el.disabled = false;
-        throw err;
+        toast(err.message, true);
+      } finally {
+        pendingToggles.delete(id);
+        await load(true);
       }
     }
     if (el.id === 'report') {
@@ -1882,9 +1891,9 @@ document.addEventListener('change', async (e) => {
           '<label class="field">Backupwachtwoord<input type="password" name="password" minlength="12" maxlength="128" autocomplete="current-password" required></label>',
         'Herstellen',
         async (x) => {
-          const result = await request('backup/import', { backup: backupText, password: x.password });
+          await request('backup/import', { backup: backupText, password: x.password });
           dialog.close();
-          toast('Configuratie hersteld; blokkeerlijsten worden opnieuw opgehaald.' + (result.httpsRestartRequired ? ' Herstart HelderDNS om de HTTPS-listener te starten of te stoppen.' : ''));
+          toast('Configuratie hersteld. Blokkeerlijsten worden opnieuw opgehaald.');
           await load();
         },
         'danger'

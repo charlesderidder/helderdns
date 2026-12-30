@@ -32,14 +32,14 @@ type app struct {
 	dns             *resolver
 	blockCAMu       sync.RWMutex
 	blockCA         *blockCA
-	blockTLSActive  atomic.Bool
+	blockTLS        atomic.Pointer[portalServer]
 	blockTLSLimiter *limiter
 	auth            *auth
 	admin           acl
 	demo            bool
 	start           time.Time
 	refresh         chan struct{}
-	busy            atomic.Bool
+	feeds           feedQueue
 	updating        atomic.Bool
 	mutate          sync.Mutex
 	maintenanceMu   sync.Mutex
@@ -443,22 +443,10 @@ func (a *app) restoreBackupAPI(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "de herstelde configuratie vraagt om de HTTP-blokkeerpagina, maar deze installatie heeft geen lokaal IPv4-adres")
 		return
 	}
-	if config.Settings.HTTPSPortal && !a.blockTLSActive.Load() {
-		if caErr := probeBlockHTTPSAddr(); caErr != nil {
-			fail(w, 400, caErr.Error())
-			return
-		}
-	}
-	if config.Settings.HTTPSPortal && a.getBlockCA() == nil {
-		ca, caErr := ensureBlockCA(a.cfg.dir)
-		if caErr != nil {
-			fail(w, 400, "HTTPS-blokkeer-CA kan niet worden ingesteld: "+caErr.Error())
-			return
-		}
-		a.setBlockCA(ca)
-	}
 	oldDays := a.hist.days.Load()
-	if err = a.cfg.update(true, func(c *Config) error { *c = config; return nil }); err != nil {
+	if err = a.configureBlockTLS(config.Settings.HTTPSPortal, func() error {
+		return a.cfg.update(true, func(c *Config) error { *c = config; return nil })
+	}); err != nil {
 		fail(w, 400, "configuratie kan niet worden hersteld: "+err.Error())
 		return
 	}
@@ -474,7 +462,7 @@ func (a *app) restoreBackupAPI(w http.ResponseWriter, r *http.Request) {
 		log.Printf("herstelstatus opslaan: %v", err)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	jsonOut(w, 200, map[string]any{"ok": true, "listsRefreshing": true, "httpsRestartRequired": config.Settings.HTTPSPortal != a.blockTLSActive.Load()})
+	jsonOut(w, 200, map[string]any{"ok": true, "listsRefreshing": true, "httpsRestartRequired": false})
 }
 
 func (a *app) createUserAPI(w http.ResponseWriter, r *http.Request) {
@@ -555,6 +543,7 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		data = a.cfg.cur.Load().check(domain, "")
 	case "/api/state":
+		feedStatus := a.feeds.status()
 		p := a.cfg.cur.Load()
 		ips := localIPs()
 		portalIP := ""
@@ -576,8 +565,8 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 			caFingerprint = ca.fingerprint()
 		}
 		update := a.updateProgress()
-		updating := a.busy.Load() || a.updating.Load() || len(a.refresh) > 0 || update.State == "queued" || update.State == "running"
-		data = map[string]any{"config": p.Config, "version": version, "buildCommit": buildCommit, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": updating, "updateProgress": update, "names": len(p.byName), "ips": ips, "portalIP": portalIP, "blockCAFingerprint": caFingerprint, "httpsPortalListening": a.blockTLSActive.Load(), "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "backup": a.backupStatus(), "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
+		updating := len(feedStatus) > 0 || a.updating.Load() || update.State == "queued" || update.State == "running"
+		data = map[string]any{"config": p.Config, "version": version, "buildCommit": buildCommit, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": updating, "feedStatus": feedStatus, "updateProgress": update, "names": len(p.byName), "ips": ips, "portalIP": portalIP, "blockCAFingerprint": caFingerprint, "httpsPortalListening": a.blockTLS.Load() != nil, "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "backup": a.backupStatus(), "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
 	case "/api/users":
 		if a.demo {
 			data = []accountSummary{}
@@ -626,7 +615,7 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 		p := a.cfg.cur.Load()
 		d := p.check(domain, f.client)
 		if ip := p.records[domain]; ip != "" && d.Action != "block" {
-			d = decision{"local", "Lokaal record: " + ip, false}
+			d = decision{Action: "local", Reason: "Lokaal record: " + ip}
 		}
 		data = d
 	default:
@@ -653,7 +642,7 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 	case "/api/logout":
 		a.auth.signOut(w, r)
 	case "/api/update":
-		if a.busy.Load() || !a.updating.CompareAndSwap(false, true) {
+		if len(a.feeds.status()) > 0 || !a.updating.CompareAndSwap(false, true) {
 			return errors.New("er loopt al een update of lijstverversing")
 		}
 		if err = a.requestGitHubUpdate(r.Context()); err != nil {
@@ -729,23 +718,10 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 		if s.Response == "portal" && a.dns.portalIP == nil {
 			return errors.New("geen IPv4-adres gevonden voor de HTTP-blokkeerpagina; stel HD_BLOCK_IP in")
 		}
-		if s.HTTPSPortal {
-			if !a.blockTLSActive.Load() {
-				if err = probeBlockHTTPSAddr(); err != nil {
-					return err
-				}
-			}
-			ca := a.getBlockCA()
-			if ca == nil {
-				ca, err = ensureBlockCA(a.cfg.dir)
-				if err != nil {
-					return fmt.Errorf("HTTPS-blokkeer-CA kan niet veilig worden ingesteld: %w", err)
-				}
-				a.setBlockCA(ca)
-			}
-		}
 		old := a.cfg.cur.Load().Settings
-		if err = a.cfg.update(false, func(c *Config) error { c.Settings = s; return nil }); err == nil {
+		if err = a.configureBlockTLS(s.HTTPSPortal, func() error {
+			return a.cfg.update(false, func(c *Config) error { c.Settings = s; return nil })
+		}); err == nil {
 			a.dns.cache.clear()
 			a.hist.days.Store(int32(s.Days))
 			if old.Days != s.Days {
@@ -842,8 +818,8 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 		}
 		if err = decode(r, &x); err == nil {
 			err = a.cfg.toggleFeed(x.ID, x.Enabled)
-			if err == nil && x.Enabled && !a.demo {
-				a.requestRefresh()
+			if err == nil && !a.demo {
+				a.queueFeeds(x.ID, true)
 			}
 		}
 	case "/api/refresh":

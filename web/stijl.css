@@ -1530,6 +1530,17 @@ td small,
 .feedRow .switch {
   margin: 0 6px;
 }
+.feedRow .switch:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+}
+.feedProgress:not(:empty) {
+  display: block;
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dark);
+}
 .feedRow .dangerText {
   display: block;
   font-size: 12px;

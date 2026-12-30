@@ -56,6 +56,38 @@ func safeBlockStyle(raw string) string {
 }
 
 func sanitizedBlockHTML(input string) string {
+	return renderBlockHTML(input, "")
+}
+
+// Keep the configured recipient, subject and any existing draft text.
+// Mail clients expect percent-encoded spaces and CRLF line breaks.
+func blockMailHref(raw, body string) string {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "mailto") {
+		return raw
+	}
+	encoded := strings.ReplaceAll(url.QueryEscape(body), "+", "%20")
+	fields := strings.Split(u.RawQuery, "&")
+	for i, field := range fields {
+		key, value, _ := strings.Cut(field, "=")
+		if !strings.EqualFold(key, "body") {
+			continue
+		}
+		if value != "" {
+			value += "%0D%0A%0D%0A"
+		}
+		fields[i] = "body=" + value + encoded
+		u.RawQuery = strings.Join(fields, "&")
+		return u.String()
+	}
+	if u.RawQuery != "" {
+		u.RawQuery += "&"
+	}
+	u.RawQuery += "body=" + encoded
+	return u.String()
+}
+
+func renderBlockHTML(input, mailBody string) string {
 	ctx := &xhtml.Node{Type: xhtml.ElementNode, Data: "div", DataAtom: atom.Div}
 	nodes, err := xhtml.ParseFragment(strings.NewReader(input), ctx)
 	if err != nil {
@@ -97,6 +129,9 @@ func sanitizedBlockHTML(input string) string {
 					}
 				case "href":
 					if tag == "a" && safeBlockHref(val) {
+						if mailBody != "" {
+							val = blockMailHref(val, mailBody)
+						}
 						b.WriteString(` href="`)
 						b.WriteString(stdhtml.EscapeString(val))
 						b.WriteByte('"')
@@ -249,9 +284,22 @@ func (a *app) blockPage(w http.ResponseWriter, r *http.Request) {
 		scheme = "https"
 		urlSeen = scheme + "://" + domain
 	}
+	// Never include paths or query parameters in an email, even for HTTP.
+	message := p.Settings.PortalMessage
+	if strings.Contains(strings.ToLower(message), "mailto:") {
+		body := "Website: " + scheme + "://" + domain
+		if decision.Reason != "" {
+			reason := strings.ReplaceAll(decision.Reason, "\r\n", "\n")
+			if decision.fromList {
+				reason = "De website staat op een blokkeerlijst.\nBlacklist: " + reason
+			}
+			body += "\r\nReden: " + strings.ReplaceAll(reason, "\n", "\r\n")
+		}
+		message = renderBlockHTML(message, body)
+	}
 	data := blockPageData{
 		Title:   p.Settings.PortalTitle,
-		Message: template.HTML(p.Settings.PortalMessage),
+		Message: template.HTML(message),
 		URL:     urlSeen,
 		Reason:  decision.Reason,
 	}
