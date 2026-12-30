@@ -1,6 +1,6 @@
 # HelderDNS
 
-**Een lokaal DNS-filter met een eenvoudig Nederlandstalig dashboard voor Proxmox LXC.** Open source · MIT · versie 1.7.9.
+**Een lokaal DNS-filter met een eenvoudig Nederlandstalig dashboard voor Proxmox LXC.** Open source · MIT · versie 1.8.0.
 
 > HelderDNS is geen volledige internetproxy. Standaard filtert het DNS en kan het een pagina tonen bij gewone HTTP. Een expliciete HTTPS-blokkeeroptie termineert TLS alleen voor geblokkeerde hosts en vereist dat clients een HelderDNS-root-CA vertrouwen; de aanvraag wordt niet doorgestuurd. DNS-logs bevatten domeinnamen, geen pagina-inhoud of wachtwoorden. Een MikroTik die DNS doorstuurt kan als DNS-client zichtbaar zijn; zie [`installatie.md`](installatie.md) voor de privacy- en trustkeuzes.
 

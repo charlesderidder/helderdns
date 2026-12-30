@@ -317,7 +317,7 @@ function header() {
       iconBtn('refresh', 'refresh-cw', 'Nu vernieuwen', '', 'iconBtn', 16) +
       `<label class="period">${ic('calendar-days', 16)}<select id="range" aria-label="Periode">${opts(ranges, period)}</select>${ic('chevron-down', 15)}</label>`;
   if (overview() || page === 'domeinen')
-    actions += btn('block', 'plus', 'Domein blokkeren (alle DNS-typen)', 'primary', `data-key="${esc(f.domain)}"`);
+    actions += btn('block', 'plus', 'Domeinen blokkeren', 'primary', `data-key="${esc(f.domain)}"`);
   if (page === 'logboek')
     actions += `<a class="btn" href="/api/log.csv?${esc(params(f))}" title="Tot 20.000 laatste resultaten" download>${ic('download', 16)}CSV</a>`;
   if (page === 'apparaten')
@@ -1308,7 +1308,7 @@ function modal(title, body, submit = '', handle = null, tone = 'primary') {
   };
   if (!dialog.open) dialog.showModal();
   dialog.scrollTop = 0;
-  const input = $('input:not([type=checkbox]):not([readonly])', form);
+  const input = $('textarea, input:not([type=checkbox]):not([readonly])', form);
   if (input) input.focus();
 }
 function confirmAction(title, text, confirm, fn, tone = 'red') {
@@ -1320,18 +1320,69 @@ function ipField(ip = '', fixed = false, required = false) {
   const known = [...new Set([...Object.keys(S.config.clients), ...clientChoices])];
   return `<label class="field">${required ? 'IP-adres van het apparaat' : 'Apparaat (optioneel)'}<input list="knownClients" name="client" value="${esc(ip)}" spellcheck="false" ${fixed ? 'readonly' : ''} ${required ? 'required' : ''} maxlength="45" placeholder="${required ? '192.168.178.21' : 'Alle apparaten'}"><datalist id="knownClients">${known.map((x) => `<option value="${esc(x)}">${esc(profile(x).name || '')}</option>`).join('')}</datalist>${required ? '' : `<small>${fixed ? (ip ? 'Alleen voor dit IP-adres.' : 'Geldt voor alle apparaten.') : 'Kies of typ een IP-adres. Laat leeg voor het hele netwerk.'}</small>`}</label>`;
 }
+// Strip paths and query strings in the browser so only hostnames reach the API.
+function ruleDomains(input) {
+  const domains = new Set();
+  for (const [index, raw] of input.split(/\r?\n/).entries()) {
+    const line = raw.trim();
+    if (!line) continue;
+    // Commas and semicolons are also valid inside URLs.
+    const items = /[/?#]/.test(line) ? [line] : line.split(/[,;\s]+/);
+    for (const item of items) {
+      if (!item) continue;
+      let host;
+      try {
+        if (/[\s\\]/.test(item) || item.startsWith('/') || /[,;]https?:\/\//i.test(item)) throw Error();
+        const url = new URL(/^https?:\/\//i.test(item) ? item : 'https://' + item);
+        host = url.hostname.replace(/\.$/, '');
+        if (url.username || url.password || host.length > 253 || !host.includes('.') ||
+            /^\d+(\.\d+){3}$/.test(host) ||
+            host.split('.').some((label) => !/^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/.test(label))) throw Error();
+      } catch {
+        throw Error(`Regel ${index + 1} is ongeldig. Vul een domein of één http(s)-URL per regel in.`);
+      }
+      domains.add(host);
+    }
+  }
+  if (!domains.size) throw Error('Vul minstens één domein of URL in.');
+  return [...domains];
+}
+
 function ruleDialog(action = 'block', domain = '', ip = '', old = null) {
   const choices = opts({ block: 'Blokkeren', allow: 'Toestaan' }, action);
+  const field = old ? domainInput(domain, true) :
+    `<label class="field">Domeinen of URL’s<textarea name="domains" rows="5" required spellcheck="false" autocapitalize="none" placeholder="voorbeeld.nl&#10;https://www.voorbeeld.org/nieuws">${esc(domain)}</textarea>
+    <small>Plak één URL per regel. Losse domeinen mogen ook met komma’s, puntkomma’s of spaties ertussen. Alleen de hostnaam telt. De regel geldt voor de hele host, inclusief alle pagina’s.</small></label>
+    <small id="domainCount" role="status"></small>`;
   modal(
-    old ? 'Regel bewerken' : action === 'allow' ? 'Domein toestaan' : 'Domein blokkeren',
-    domainInput(domain, !!old) +
+    old ? 'Regel bewerken' : action === 'allow' ? 'Domeinen toestaan' : 'Domeinen blokkeren',
+    field +
       `<label class="field">Actie<select name="action">${choices}</select></label>` +
       ipField(ip, !!old) +
       `<label class="checkboxLine"><input type="checkbox" name="sub" ${checked(old ? old.sub : true)}>Ook toepassen op subdomeinen</label>` +
-      '<small>Deze ene domeinregel geldt voor alle DNS-recordtypen, waaronder A, AAAA en HTTPS/SVCB; je hoeft geen aparte type-regels te maken. Met “Ook toepassen op subdomeinen” blokkeer je ook namen zoals www.facebook.com. Kom je vanuit het logboek, dan staat het bron-IP alvast ingevuld: wis dat veld om de regel voor alle apparaten te laten gelden. Een bestaande regel voor dezelfde naam en hetzelfde apparaat wordt vervangen. DNS-caches op clients kunnen nog even een eerder antwoord bevatten.</small>',
-    'Regel opslaan',
-    (x) => commit('rule', { ...x, sub: !!x.sub }, 'Filterregel opgeslagen.')
+      '<small>De gekozen instellingen gelden voor alle ingevoerde domeinen en alle DNS-recordtypen. Een bestaande regel voor hetzelfde domein en apparaat wordt vervangen.</small>',
+    old ? 'Regel opslaan' : 'Regels opslaan',
+    (x) => {
+      if (old) return commit('rule', { ...x, sub: !!x.sub }, 'Filterregel opgeslagen.');
+      const domains = ruleDomains(x.domains);
+      return commit('rules', { ...x, domains, sub: !!x.sub },
+        domains.length === 1 ? 'Filterregel opgeslagen.' : `${num(domains.length)} filterregels opgeslagen.`);
+    }
   );
+  if (!old) {
+    const input = $('textarea[name="domains"]', dialog);
+    const updateCount = () => {
+      $('#formError').textContent = '';
+      try {
+        const count = input.value.trim() ? ruleDomains(input.value).length : 0;
+        $('#domainCount').textContent = count === 1 ? '1 uniek domein' : `${num(count)} unieke domeinen`;
+      } catch (err) {
+        $('#domainCount').textContent = err.message;
+      }
+    };
+    input.addEventListener('input', updateCount);
+    updateCount();
+  }
 }
 function recordDialog(record) {
   modal(

@@ -115,7 +115,7 @@ func openConfigBackup(encoded, password string) (Config, error) {
 
 func validateBackupConfig(c Config) (Config, error) {
 	upgradePolicyDefaults(&c)
-	if len(c.Rules) > 5000 || len(c.Records) > 1000 || len(c.Clients) > 2000 || len(c.Lists) > maxFeeds {
+	if len(c.Rules) > maxRules || len(c.Records) > 1000 || len(c.Clients) > 2000 || len(c.Lists) > maxFeeds {
 		return c, errors.New("backup overschrijdt de toegestane aantallen configuratie-items")
 	}
 	if c.Clients == nil {

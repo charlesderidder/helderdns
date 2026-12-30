@@ -756,6 +756,16 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 		if err = decode(r, &x); err == nil {
 			err = a.cfg.rule(x)
 		}
+	case "/api/rules":
+		var x struct {
+			Domains []string `json:"domains"`
+			Action  string   `json:"action"`
+			Client  string   `json:"client"`
+			Sub     bool     `json:"sub"`
+		}
+		if err = decode(r, &x); err == nil {
+			err = a.cfg.saveRules(Rule{Action: x.Action, Client: x.Client, Sub: x.Sub}, x.Domains)
+		}
 	case "/api/record":
 		var x Record
 		if err = decode(r, &x); err == nil {

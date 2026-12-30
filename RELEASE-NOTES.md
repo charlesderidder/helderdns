@@ -1,5 +1,12 @@
 # Release notes van HelderDNS
 
+## v1.8.0 — Meerdere domeinen tegelijk blokkeren of toestaan
+
+- Plak via **Domeinen blokkeren** of **Filterregels → Regel toevoegen** één HTTP- of HTTPS-URL per regel. Losse domeinen kun je ook scheiden met komma’s, puntkomma’s of spaties.
+- De browser verwijdert paden en URL-parameters, slaat dubbele namen over en toont het aantal unieke domeinen. De regel geldt voor de hele hostnaam.
+- De gekozen actie, het eventuele apparaat en de optie voor subdomeinen gelden voor de hele invoer. Een bestaande regel voor hetzelfde domein en apparaat wordt bijgewerkt.
+- Bij ongeldige invoer zie je het regelnummer. HelderDNS slaat alle wijzigingen tegelijk op. Bij een fout of overschrijding van de grens van 5.000 handmatige regels blijven de bestaande regels ongewijzigd.
+
 ## v1.7.9 — Grotere blokkeerlijsten en afzonderlijk bijwerken
 
 - De gezamenlijke limiet gaat van **1,2 miljoen naar 3 miljoen lijstregels**. Per bestand blijft de downloadlimiet 24 MiB.

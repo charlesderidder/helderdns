@@ -23,8 +23,9 @@ import (
 var buildCommit = "unknown"
 
 const (
-	version      = "1.7.9"
+	version      = "1.8.0"
 	maxFeeds     = 13
+	maxRules     = 5000
 	maxNames     = 3_000_000
 	fakeFeedURL  = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/fake.txt"
 	fakeFeedName = "HaGeZi · Fake-domeinen"
@@ -477,12 +478,15 @@ func (s *store) updateIndex(reindex bool, changed string, mutate func(*Config) e
 	return nil
 }
 func (s *store) rule(r Rule) error {
-	var err error
-	r.Domain, err = normalizeName(r.Domain)
-	if err != nil {
-		return err
+	return s.saveRules(r, []string{r.Domain})
+}
+
+func (s *store) saveRules(r Rule, domains []string) error {
+	if len(domains) == 0 || len(domains) > maxRules {
+		return errors.New("geef 1 tot 5.000 domeinen op")
 	}
 	if r.Client != "" {
+		var err error
 		r.Client, err = cleanIP(r.Client)
 		if err != nil {
 			return err
@@ -491,19 +495,39 @@ func (s *store) rule(r Rule) error {
 	if r.Action != "block" && r.Action != "allow" {
 		return errors.New("kies blokkeren of toestaan")
 	}
-	r.ID = rand.Text()
+	names := make([]string, 0, len(domains))
+	seen := make(map[string]bool, len(domains))
+	for i, raw := range domains {
+		name, err := normalizeName(raw)
+		if err != nil {
+			return fmt.Errorf("domein %d: %w", i+1, err)
+		}
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	// Publish one snapshot only after the whole batch passes validation.
 	return s.update(false, func(c *Config) error {
+		existing := make(map[string]int)
 		for i, q := range c.Rules {
-			if q.Client == r.Client && q.Domain == r.Domain {
-				r.ID = q.ID
-				c.Rules[i] = r
-				return nil
+			if q.Client == r.Client {
+				existing[q.Domain] = i
 			}
 		}
-		if len(c.Rules) >= 5000 {
-			return errors.New("maximaal 5.000 handmatige regels; gebruik een blokkeerlijst")
+		for _, name := range names {
+			r.Domain = name
+			if i, ok := existing[name]; ok {
+				r.ID = c.Rules[i].ID
+				c.Rules[i] = r
+				continue
+			}
+			if len(c.Rules) >= maxRules {
+				return errors.New("maximaal 5.000 handmatige regels. Er is niets opgeslagen.")
+			}
+			r.ID = rand.Text()
+			c.Rules = append(c.Rules, r)
 		}
-		c.Rules = append(c.Rules, r)
 		return nil
 	})
 }
