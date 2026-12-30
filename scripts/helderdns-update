@@ -41,16 +41,32 @@ cleanup() {
 }
 trap cleanup EXIT
 source_version() {
-    local ref=$1 raw
+    local ref raw
+    ref=$(commit_sha "$1")
+    [[ $ref =~ ^[0-9a-f]{40}$ ]] || return 1
     raw=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 --max-filesize 131072 \
         "https://raw.githubusercontent.com/$REPO/$ref/config.go") || return 1
     grep -Eo 'version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' <<<"$raw" | head -n1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true
 }
+load_refs() {
+    local listing
+    # Git smart HTTP v0 advertises packet length, object ID and ref on each line.
+    listing=$(curl --proto '=https' -fsS --connect-timeout 10 --max-time 20 --max-filesize 1048576 \
+        "https://github.com/$REPO.git/info/refs?service=git-upload-pack" |
+        tr '\000' '\n' | sed -nE 's/^[0-9a-f]{4}([0-9a-f]{40}) refs\/(heads|tags)\/([^[:space:]]+)$/\1 \2 \3/p') || return 1
+    [[ -n $listing ]] || return 1
+    REFS=$listing
+}
 commit_sha() {
     local ref=$1
-    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 \
-        "https://api.github.com/repos/$REPO/commits/$ref" 2>/dev/null |
-        grep -Eo '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' | head -n1 | sed -E 's/.*"([0-9a-f]{40})"/\1/' || true
+    if [[ $ref =~ ^[0-9a-f]{40}$ ]]; then printf '%s\n' "$ref"; return; fi
+    # Prefer the peeled commit of an annotated tag over its tag object.
+    awk -v ref="$ref" '
+        $2 == "tags" && $3 == ref "^{}" { peeled=$1 }
+        $2 == "tags" && $3 == ref { tag=$1 }
+        $2 == "heads" && $3 == ref { branch=$1 }
+        END { print (peeled ? peeled : (tag ? tag : branch)) }
+    ' <<<"$REFS"
 }
 main() {
     write_progress running preflight 2 'Updatehelper gestart; installatie wordt gecontroleerd.'
@@ -58,15 +74,17 @@ main() {
     [[ -f /var/lib/helderdns/config.json && -s /usr/local/bin/helderdns ]] || die 'Dit lijkt geen bestaande HelderDNS-installatie. Er is niets gewijzigd.'
     [[ $REF =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ || $REF == latest ]] || die 'Ongeldige HD_REF. Gebruik een tag, eenvoudige branchnaam of commit-hash.'
     command -v curl >/dev/null || die 'curl ontbreekt.'
-    local current current_commit current_norm latest_tag latest_version latest_source main_version main_sha sorted tags
+    local current current_commit current_norm latest_tag latest_version latest_source main_version main_sha sorted
+    REFS=''
+    if [[ ! $REF =~ ^[0-9a-f]{40}$ ]]; then
+        load_refs || die 'GitHub kon geen Git-verwijzingen leveren. Controleer de netwerkverbinding.'
+    fi
     current=$(/usr/local/bin/helderdns version 2>/dev/null || true)
     current_commit=$(/usr/local/bin/helderdns build-commit 2>/dev/null || true)
     current_norm=${current#v}
     if [[ $REF == latest ]]; then
         write_progress running resolve 5 'Stabiele GitHub-tag en bronversie controleren.'
-        tags=$(curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 20 --max-filesize 262144 \
-            "https://api.github.com/repos/$REPO/tags?per_page=100") || die 'GitHub-tags ophalen is mislukt.'
-        latest_tag=$(grep -Eo '"name"[[:space:]]*:[[:space:]]*"v?[0-9]+\.[0-9]+\.[0-9]+"' <<<"$tags" | sed -E 's/.*"([^"]+)"/\1/' | sort -Vu | tail -n1 || true)
+        latest_tag=$(awk '$2 == "tags" && $3 ~ /^v?[0-9]+\.[0-9]+\.[0-9]+$/ {print $3}' <<<"$REFS" | sort -Vu | tail -n1)
         REF=main
         if [[ -n $latest_tag ]]; then
             latest_version=${latest_tag#v}
@@ -124,7 +142,7 @@ main() {
     write_progress running download 24 "Broncode $REF ($source_ref_version) downloaden." 
     say "Download HelderDNS $REF (versie $source_ref_version; commit ${HD_BUILD_COMMIT:0:12})."
     curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 15 --max-time 180 \
-        "https://codeload.github.com/$REPO/tar.gz/$REF" -o "$TEMP/source.tar.gz" || die 'Download mislukt. Controleer de GitHub-repository en netwerkverbinding.'
+        "https://codeload.github.com/$REPO/tar.gz/$HD_BUILD_COMMIT" -o "$TEMP/source.tar.gz" || die 'Download mislukt. Controleer de GitHub-repository en netwerkverbinding.'
     write_progress running verify 34 'Bronarchief controleren en uitpakken.'
     tar -tzf "$TEMP/source.tar.gz" > "$TEMP/files" || die 'Het gedownloade bronarchief is ongeldig.'
     grep -Eq '^[^/]+/scripts/install-lxc\.sh$' "$TEMP/files" || die 'Het bronarchief bevat geen HelderDNS-installer.'

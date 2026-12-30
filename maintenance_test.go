@@ -1,7 +1,12 @@
 package main
 
 import (
+	"context"
+	"io"
+	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -149,5 +154,76 @@ func TestGitHubVersionPatternFindsConfigVersion(t *testing.T) {
 	got := githubVersionPattern.FindSubmatch([]byte("const (\n version = \"1.7.0\"\n)"))
 	if len(got) != 2 || string(got[1]) != "1.7.0" {
 		t.Fatalf("unexpected match: %q", got)
+	}
+}
+
+type githubTestTransport func(*http.Request) (*http.Response, error)
+
+func (f githubTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGitHubRateLimitFallback(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	reset := time.Now().Unix() + 600
+	calls := 0
+	http.DefaultTransport = githubTestTransport(func(req *http.Request) (*http.Response, error) {
+		r := &http.Response{StatusCode: 200, Header: make(http.Header)}
+		body := ""
+		switch req.URL.Host {
+		case "api.github.com":
+			calls++
+			if !strings.HasSuffix(req.URL.Path, "/tags") {
+				t.Fatalf("unexpected API call %s", req.URL)
+			}
+			if calls == 1 {
+				r.StatusCode = 403
+				r.Header.Set("X-RateLimit-Remaining", "0")
+				r.Header.Set("X-RateLimit-Reset", strconv.FormatInt(reset, 10))
+			} else {
+				body = `[{"name":"v9.0.0"}]`
+			}
+		case "github.com":
+			body = "003e" + strings.Repeat("a", 40) + " refs/tags/v9.0.0\n0041" + strings.Repeat("b", 40) + " refs/tags/v9.0.0^{}\n0000"
+		case "raw.githubusercontent.com":
+			body = `version = "9.0.0"`
+		default:
+			t.Fatal(req.URL)
+		}
+		r.Body = io.NopCloser(strings.NewReader(body))
+		return r, nil
+	})
+	cfg := &store{dir: t.TempDir()}
+	a := &app{cfg: cfg}
+	for i := 0; i < 3; i++ {
+		if i == 2 {
+			a = &app{cfg: cfg}
+		}
+		s, err := a.refreshGitHub(context.Background())
+		if err != nil || !s.ViaGit || s.RetryAt != reset || s.TagCommit != "bbbbbbbbbbbb" || s.AvailableVersion != "v9.0.0" || calls != 1 {
+			t.Fatalf("attempt %d: %+v %v calls=%d", i, s, err, calls)
+		}
+	}
+	a.github.Store(&githubStatus{RetryAt: time.Now().Unix() - 1})
+	s, err := a.refreshGitHub(context.Background())
+	if err != nil || s.ViaGit || s.RetryAt != 0 || calls != 2 {
+		t.Fatalf("after reset: %+v %v calls=%d", s, err, calls)
+	}
+}
+func TestGitHubRetryAfter(t *testing.T) {
+	r := &http.Response{StatusCode: 403, Header: make(http.Header)}
+	if githubRetryAt(r, 100) != 0 {
+		t.Fatal("ordinary 403 treated as rate limit")
+	}
+	r.StatusCode = 200
+	r.Header.Set("X-RateLimit-Remaining", "0")
+	r.Header.Set("X-RateLimit-Reset", "145")
+	if githubRetryAt(r, 100) != 145 {
+		t.Fatal("last permitted request did not start cooldown")
+	}
+	r.Header = make(http.Header)
+	r.StatusCode = 429
+	r.Header.Set("Retry-After", "90")
+	if githubRetryAt(r, 100) != 190 {
+		t.Fatal("retry delay ignored")
 	}
 }

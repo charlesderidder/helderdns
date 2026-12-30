@@ -24,6 +24,8 @@ type backupStatus struct {
 }
 
 type githubStatus struct {
+	RetryAt        int64  `json:"retryAt,omitempty"`
+	ViaGit         bool   `json:"viaGit,omitempty"`
 	CheckFailed    bool   `json:"checkFailed,omitempty"`
 	CurrentVersion string `json:"currentVersion"`
 	// AvailableVersion is set only for a numerically newer, version-consistent
@@ -90,7 +92,7 @@ func (a *app) recordBackup(restored bool) error {
 }
 
 // githubGet only contacts fixed GitHub HTTPS endpoints and caps untrusted response bodies.
-func githubGet(ctx context.Context, url string, dst any) error {
+func githubGet(ctx context.Context, url string, dst any, retryAt *int64) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -101,7 +103,7 @@ func githubGet(ctx context.Context, url string, dst any) error {
 		if len(via) >= 3 || req.URL.Scheme != "https" {
 			return errors.New("onveilige GitHub-redirect")
 		}
-		if req.URL.Host != "raw.githubusercontent.com" && req.URL.Host != "api.github.com" {
+		if req.URL.Host != via[0].URL.Host {
 			return errors.New("onverwachte GitHub-host")
 		}
 		return nil
@@ -111,6 +113,9 @@ func githubGet(ctx context.Context, url string, dst any) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if retryAt != nil {
+		*retryAt = githubRetryAt(resp, time.Now().Unix())
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub antwoordde met HTTP %d", resp.StatusCode)
 	}
@@ -121,7 +126,8 @@ func githubGet(ctx context.Context, url string, dst any) error {
 	if len(body) >= 256<<10 {
 		return errors.New("GitHub-antwoord is onverwacht groot")
 	}
-	if dst == nil {
+	if raw, ok := dst.(*[]byte); ok {
+		*raw = body
 		return nil
 	}
 	return json.Unmarshal(body, dst)
@@ -161,27 +167,68 @@ func githubSourceVersion(ctx context.Context, ref string) (string, error) {
 	return string(match[1]), nil
 }
 
+func githubRetryAt(resp *http.Response, now int64) int64 {
+	exhausted := resp.Header.Get("X-RateLimit-Remaining") == "0"
+	limited := resp.StatusCode == 429 || (resp.StatusCode == 403 && resp.Header.Get("Retry-After") != "")
+	if !exhausted && !limited {
+		return 0
+	}
+	reset, _ := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
+	delay, _ := strconv.ParseInt(resp.Header.Get("Retry-After"), 10, 64)
+	if delay > 0 {
+		reset = max(reset, now+delay)
+	}
+	if reset <= now {
+		return now + 60
+	}
+	return reset
+}
+
+func (a *app) githubTags(ctx context.Context, status *githubStatus) ([]githubTag, error) {
+	var tags []githubTag
+	path := a.cfg.dir + "/github-retry.json"
+	if prev := a.github.Load(); prev != nil {
+		status.RetryAt = prev.RetryAt
+	} else if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, &status.RetryAt)
+	}
+	if status.RetryAt <= time.Now().Unix() {
+		status.RetryAt = 0
+		err := githubGet(ctx, "https://api.github.com/repos/"+githubRepo+"/tags?per_page=100", &tags, &status.RetryAt)
+		if status.RetryAt > 0 {
+			_ = saveJSON(path, status.RetryAt)
+		}
+		if err == nil {
+			return tags, nil
+		}
+	}
+	// Git's v0 advertisement lists both lightweight and peeled annotated tags.
+	var refs []byte
+	if err := githubGet(ctx, "https://github.com/"+githubRepo+".git/info/refs?service=git-upload-pack", &refs, nil); err != nil {
+		return nil, err
+	}
+	tags = nil
+	pattern := regexp.MustCompile(`(?m)^[0-9a-f]{4}([0-9a-f]{40}) refs/tags/(v?[0-9]+\.[0-9]+\.[0-9]+)(\^\{\})?$`)
+	for _, m := range pattern.FindAllStringSubmatch(string(refs), -1) {
+		tag := githubTag{Name: m[2]}
+		tag.Commit.SHA = m[1]
+		if m[3] != "" && len(tags) > 0 && tags[len(tags)-1].Name == tag.Name {
+			tags[len(tags)-1] = tag
+		} else {
+			tags = append(tags, tag)
+		}
+	}
+	if len(tags) == 0 {
+		return nil, errors.New("geen stabiele Git-tags gevonden")
+	}
+	status.ViaGit = true
+	return tags, nil
+}
+
 func (a *app) checkGitHub(ctx context.Context) (githubStatus, error) {
 	status := githubStatus{CurrentVersion: version, InstalledCommit: buildCommit, CheckedAt: time.Now().Unix()}
-	var commit struct {
-		SHA    string `json:"sha"`
-		Commit struct {
-			Committer struct {
-				Date string `json:"date"`
-			} `json:"committer"`
-		} `json:"commit"`
-	}
-	if err := githubGet(ctx, "https://api.github.com/repos/"+githubRepo+"/commits/main", &commit); err != nil {
-		return status, err
-	}
-	if len(commit.SHA) < 12 {
-		return status, errors.New("GitHub gaf geen geldige commit-id terug")
-	}
-	status.Commit = commit.SHA[:12]
-	status.CommitDate = commit.Commit.Committer.Date
-
-	var tags []githubTag
-	if err := githubGet(ctx, "https://api.github.com/repos/"+githubRepo+"/tags?per_page=100", &tags); err != nil {
+	tags, err := a.githubTags(ctx, &status)
+	if err != nil {
 		return status, err
 	}
 	if tag, ok := latestStableGitHubTag(tags); ok {
@@ -196,7 +243,7 @@ func (a *app) checkGitHub(ctx context.Context) (githubStatus, error) {
 		return status, err
 	}
 	status.GitHubVersion = githubMainVersion
-	status.CommitComparable = buildCommitPattern.MatchString(buildCommit)
+	status.CommitComparable = status.Commit != "" && buildCommitPattern.MatchString(buildCommit)
 	if status.LatestTag != "" {
 		sourceVersion, sourceErr := githubSourceVersion(ctx, status.LatestTag)
 		if sourceErr != nil {
@@ -236,10 +283,12 @@ func (a *app) refreshGitHub(ctx context.Context) (githubStatus, error) {
 	defer cancel()
 	status, err := a.checkGitHub(ctx)
 	if err != nil {
+		retry := status.RetryAt
 		status = githubStatus{CurrentVersion: version}
 		if previous := a.github.Load(); previous != nil {
 			status = *previous
 		}
+		status.RetryAt = retry
 		status.CheckFailed = true
 	}
 	a.github.Store(&status)
@@ -247,10 +296,16 @@ func (a *app) refreshGitHub(ctx context.Context) (githubStatus, error) {
 }
 
 func (a *app) githubLoop(ctx context.Context) {
-	ticker := time.NewTicker(time.Hour)
+	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	next := int64(0)
 	for {
-		_, _ = a.refreshGitHub(ctx)
+		now := time.Now().Unix()
+		prev := a.github.Load()
+		if now >= next || (prev != nil && prev.RetryAt > 0 && now >= prev.RetryAt) {
+			_, _ = a.refreshGitHub(ctx)
+			next = now + 3600
+		}
 		select {
 		case <-ctx.Done():
 			return

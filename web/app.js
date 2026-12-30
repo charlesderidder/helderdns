@@ -1077,7 +1077,7 @@ function updatesPanel() {
   const status = S.demo
     ? notice('Updatecontrole en bijwerken zijn uitgeschakeld in deze demo.')
     : gh?.checkFailed
-      ? notice('GitHub is niet bereikbaar. De laatste geslaagde controle blijft zichtbaar.', 'warn')
+      ? notice('De versiecontrole is mislukt. Eerdere resultaten blijven zichtbaar.', 'warn')
       : !gh
         ? notice('GitHub controleren…')
         : available
@@ -1090,6 +1090,8 @@ function updatesPanel() {
     ${titleRow('Versiecontrole', '', 'server')}
     <div class="two">${mini('server', 'blue', 'Geïnstalleerde versie', 'v' + S.version)}${mini('download', available ? 'green' : 'blue', 'GitHub-versie', githubVersion)}</div>
     ${status}
+    ${!S.demo && gh?.retryAt > Date.now() / 1000 ? notice('GitHub-API-limiet bereikt. Volgende API-controle mogelijk vanaf ' + esc(new Date(gh.retryAt * 1000).toLocaleString('nl-NL')) + '.', 'warn') : ''}
+    ${!S.demo && gh?.viaGit && !gh.checkFailed ? notice('Versies gecontroleerd via Git. Je kunt updates gewoon downloaden.') : ''}
     ${gh?.tagVersionMismatch ? notice('De versie in de nieuwste tag komt niet overeen met de broncode. Deze tag wordt overgeslagen.', 'warn') : ''}
     ${S.demo ? '' : `<small>HelderDNS controleert elk uur op updates.${gh?.checkedAt ? ' Laatste geslaagde controle op ' + stamp(gh.checkedAt) + '.' : ''}</small>`}
     ${controls}
@@ -1784,7 +1786,7 @@ document.addEventListener('click', async (e) => {
           S.github = result;
           sidebar();
           if (page === 'updates') $('#content').innerHTML = updatesPanel();
-          toast(availableUpdate() ? 'Nieuwe versie ' + availableUpdate() + ' gevonden.' : 'Geen nieuwere versie gevonden.');
+          toast(result.checkFailed ? 'De versiecontrole is mislukt.' : availableUpdate() ? 'Nieuwe versie ' + availableUpdate() + ' gevonden.' : 'Geen nieuwere versie gevonden.');
         } finally {
           button.disabled = false;
         }
@@ -2064,7 +2066,7 @@ setInterval(async () => {
         if (page === 'updates') await load(true);
         return;
       }
-      if (result.github?.checkedAt === S.github?.checkedAt && result.github?.checkFailed === S.github?.checkFailed) return;
+      if (result.github?.checkedAt === S.github?.checkedAt && result.github?.checkFailed === S.github?.checkFailed && result.github?.retryAt === S.github?.retryAt && result.github?.viaGit === S.github?.viaGit) return;
       S.github = result.github;
       sidebar();
       if (page === 'updates' && !pending) $('#content').innerHTML = updatesPanel();

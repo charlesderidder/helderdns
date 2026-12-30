@@ -1,6 +1,6 @@
 # HelderDNS installeren en gebruiken
 
-Deze handleiding hoort bij HelderDNS 1.8.0. De Proxmox-helper maakt automatisch een **Debian 13, unprivileged LXC** aan en installeert daarin de DNS-filterdienst, een HTTPS-dashboard en SQLite-logboek. Het project is bedoeld voor een eigen vertrouwd netwerk.
+Deze handleiding hoort bij HelderDNS 1.8.1. De Proxmox-helper maakt automatisch een **Debian 13, unprivileged LXC** aan en installeert daarin de DNS-filterdienst, een HTTPS-dashboard en SQLite-logboek. Het project is bedoeld voor een eigen vertrouwd netwerk.
 
 > **Belangrijke reikwijdte:** HelderDNS is geen volledige HTTP(S)-proxy, VPN, firewall of pakketinspecteur. DNS routeert niet al het internetverkeer door HelderDNS. Standaard wordt HTTPS niet onderschept. Alleen als een beheerder de opt-in HTTPS-blokkeerpagina inschakelt en clients de HelderDNS-CA vertrouwen, wordt TLS voor uitsluitend geblokkeerde hosts lokaal beëindigd om de blokkadepagina te serveren; die aanvraag wordt niet naar de echte site doorgestuurd en formulierwaarden/request-bodies worden niet opgeslagen. DNS-logs bevatten aangevraagde domeinnamen, geen gewone URL-paden of pagina-inhoud.
 >

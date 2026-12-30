@@ -582,8 +582,9 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 		if a.demo {
 			data = map[string]any{"disabled": true, "currentVersion": version}
 		} else {
-			data, err = a.refreshGitHub(r.Context())
-			if err != nil {
+			status, checkErr := a.refreshGitHub(r.Context())
+			data = status
+			if checkErr != nil && status.RetryAt == 0 {
 				fail(w, http.StatusBadGateway, "GitHub-controle niet gelukt. Probeer het later opnieuw.")
 				return
 			}

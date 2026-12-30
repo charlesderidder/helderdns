@@ -1,5 +1,11 @@
 # Release notes van HelderDNS
 
+## v1.8.1 — Bijwerken bij een GitHub-API-limiet
+
+- De versiecontrole gebruikt nog één GitHub-API-aanvraag. Bij een limiet haalt HelderDNS de tags rechtstreeks via Git op.
+- **Updates** toont wanneer de API weer gebruikt kan worden. Ook na een herstart wacht HelderDNS tot dat tijdstip met nieuwe API-aanvragen.
+- De updatehelper werkt zonder GitHub-API, ook bij een opgegeven tag via `HD_REF`. Hij controleert de bronversie en downloadt het archief van dezelfde commit.
+
 ## v1.8.0 — Meerdere domeinen tegelijk blokkeren of toestaan
 
 - Plak via **Domeinen blokkeren** of **Filterregels → Regel toevoegen** één HTTP- of HTTPS-URL per regel. Losse domeinen kun je ook scheiden met komma’s, puntkomma’s of spaties.

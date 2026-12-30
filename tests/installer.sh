@@ -78,13 +78,28 @@ grep -Fq "install -o root -g root -m 0755 \"\$DIR/scripts/helderdns-update\" /us
 grep -Fq 'old-auth' "$ROOT/scripts/install-lxc.sh"
 grep -Fq 'reset-login' "$ROOT/installatie.md"
 grep -Fq 'helderdns-update' "$ROOT/README.md"
-grep -Fq "codeload.github.com/\$REPO/tar.gz/\$REF" "$ROOT/scripts/helderdns-update"
+grep -Fq "codeload.github.com/\$REPO/tar.gz/\$HD_BUILD_COMMIT" "$ROOT/scripts/helderdns-update"
 # shellcheck disable=SC2016 # The test matches a literal shell expression in the updater.
 grep -Fq 'source_version "$latest_tag"' "$ROOT/scripts/helderdns-update"
 grep -Fq 'downgrade geweigerd' "$ROOT/scripts/helderdns-update"
 grep -Fq 'write_progress succeeded complete 100' "$ROOT/scripts/helderdns-update"
 grep -Fq 'update_progress selftest 94' "$ROOT/scripts/install-lxc.sh"
 bash -n "$ROOT/scripts/helderdns-update"
+(
+    # Exercise the Git resolver without executing the root-only update.
+    # shellcheck disable=SC1090
+    source <(sed -n '/^load_refs()/,/^main()/p' "$ROOT/scripts/helderdns-update" | head -n -1)
+    REPO=example/test
+    export REPO
+    curl() {
+        [[ $* == *'info/refs?service=git-upload-pack' ]] || return 1
+        printf '003e%040d refs/tags/v1.8.0\n0041%040d refs/tags/v1.8.0^{}\n003d%040d refs/heads/main\n' 1 2 3
+    }
+    load_refs
+    [[ $(commit_sha v1.8.0) == "$(printf '%040d' 2)" ]]
+    [[ $(commit_sha main) == "$(printf '%040d' 3)" ]]
+    [[ -z $(commit_sha missing) ]]
+)
 bash -n "$ROOT/scripts/install-lxc.sh"
 grep -Fq 'reset-login' "$ROOT/scripts/helderdns-menu-lxc"
 grep -Fq "pct exec \"\$id\" -- /usr/local/bin/helderdns reset-login" "$ROOT/scripts/helderdns-menu-proxmox"
