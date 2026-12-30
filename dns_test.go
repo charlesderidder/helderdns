@@ -60,7 +60,7 @@ func TestRulesAndSnapshots(t *testing.T) {
 	assert("blokkeer.helderdns.test", "", "allow", false)
 	loaded, err := openStore(s.dir)
 	must(t, err)
-	if loaded.cur.Load().Clients[ip].Name != "TV" || !loaded.cur.Load().byName["ongewenst.test"].Security {
+	if loaded.cur.Load().Clients[ip].Name != "TV" || !loaded.cur.Load().containsDomain("ongewenst.test") {
 		t.Fatal("failed to persist settings/list")
 	}
 	for _, invalid := range []string{"http://wrong.test", "a..b", "foo.test/path", "*.wild.test", "127.0.0.1", "x\x00.test", "single", "host.test:80"} {
@@ -121,12 +121,12 @@ func TestFeedParsingAndFailure(t *testing.T) {
 		t.Fatal("last known-good list lost")
 	}
 	must(t, s.toggleFeed(id, false))
-	if len(s.cur.Load().byName) != 0 {
+	if s.cur.Load().nameCount != 0 {
 		t.Fatal("list still active")
 	}
 	must(t, s.toggleFeed(id, true))
 	must(t, s.remove("list", id))
-	if len(s.cur.Load().byName) != 0 {
+	if s.cur.Load().nameCount != 0 {
 		t.Error("list not removed")
 	}
 }

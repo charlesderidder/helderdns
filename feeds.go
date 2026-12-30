@@ -152,22 +152,23 @@ func parseFeed(in io.Reader) ([]byte, int, error) {
 	}
 	return result.Bytes(), len(seen), nil
 }
-func (s *store) addFeed(f Feed) error {
+func (s *store) addFeed(f Feed) (string, error) {
 	f.Name = strings.TrimSpace(f.Name)
 	f.URL = strings.TrimSpace(f.URL)
 	if !cleanText(f.Name, 64) || (f.Kind != "general" && f.Kind != "security") {
-		return errors.New("ongeldige naam of type lijst")
+		return "", errors.New("ongeldige naam of type lijst")
 	}
 	if f.Category == "" {
 		f.Category = f.Kind
 	}
 	if _, ok := policyCategories[f.Category]; !ok {
-		return errors.New("kies een geldige categorie")
+		return "", errors.New("kies een geldige categorie")
 	}
 	if err := validateFeedURL(f.URL); err != nil {
-		return err
+		return "", err
 	}
-	return s.update(false, func(c *Config) error {
+	id := rand.Text()
+	err := s.update(false, func(c *Config) error {
 		if len(c.Lists) >= maxFeeds {
 			return fmt.Errorf("maximaal %d lijsten", maxFeeds)
 		}
@@ -176,9 +177,13 @@ func (s *store) addFeed(f Feed) error {
 				return errors.New("deze lijst is al toegevoegd")
 			}
 		}
-		c.Lists = append(c.Lists, Feed{ID: rand.Text(), Name: f.Name, URL: f.URL, Kind: f.Kind, Category: f.Category, Enabled: f.Enabled})
+		c.Lists = append(c.Lists, Feed{ID: id, Name: f.Name, URL: f.URL, Kind: f.Kind, Category: f.Category, Enabled: f.Enabled})
 		return nil
 	})
+	if err != nil {
+		return "", err
+	}
+	return id, nil
 }
 func (s *store) setFeedResponse(id, response string) error {
 	return s.update(true, func(c *Config) error {
@@ -204,7 +209,11 @@ func (s *store) toggleFeed(id string, on bool) error {
 	})
 }
 func (s *store) publish(id string, data []byte, count int, downloadErr error) error {
-	return s.update(downloadErr == nil, func(c *Config) error {
+	changed := ""
+	if downloadErr == nil {
+		changed = id
+	}
+	return s.updateIndex(false, changed, func(c *Config) error {
 		total := count
 		for _, l := range c.Lists {
 			if l.ID != id {
@@ -212,7 +221,7 @@ func (s *store) publish(id string, data []byte, count int, downloadErr error) er
 			}
 		}
 		if total > maxNames {
-			downloadErr = errors.New("limiet van 1,2 miljoen lijstregels bereikt")
+			downloadErr = errors.New("limiet van 3 miljoen lijstregels bereikt")
 		}
 		for i, l := range c.Lists {
 			if l.ID != id {
@@ -275,9 +284,6 @@ func (a *app) queueFeeds(target string, force bool) {
 			continue
 		}
 		if target != "" {
-			if !l.Enabled {
-				continue
-			}
 			// A newly enabled list goes ahead of routine background updates.
 			q.waiting = slices.DeleteFunc(q.waiting, func(id string) bool { return id == l.ID })
 			q.waiting = slices.Insert(q.waiting, 0, l.ID)

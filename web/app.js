@@ -821,7 +821,8 @@ function lists() {
           l
         ) => `<div class="feedRow"><span class="circle ${l.kind === 'security' ? 'violet' : 'green'}">${ic(l.kind === 'security' ? 'shield-check' : 'list-checks', 19)}</span>
     <div class="grow"><div class="feedName"><span class="break">${esc(l.name)}</span>${chip(l.kind === 'security' ? 'Veiligheidssignaal' : 'Algemeen', l.kind === 'security' ? 'violet' : 'gray')}${chip(policyCategories[l.category] || (l.category === 'security' ? 'Veiligheid · algemeen' : 'Algemene lijst'))}</div>
-      <span class="url">${esc(l.url)}</span>${feedResponse(l)}<span class="feedProgress" role="status">${feedProgress(l.id)}</span>${l.error ? `<span class="dangerText">${esc(l.error)}${l.count ? ' · Laatste goede versie behouden.' : ''}</span>` : ''}</div>
+      <span class="url">${esc(l.url)}</span>${feedResponse(l)}<span class="feedProgress" role="status">${feedProgress(l.id)}</span>${l.error ? `<span class="dangerText">${esc(l.error)}${l.count ? ' · Laatste goede versie behouden.' : ''}</span>` : ''}
+      ${l.error && !S.demo && S.user.role === 'admin' && active.includes(l) && !feedProgress(l.id) ? textLink('retry-list', 'Alleen deze lijst opnieuw laden', `data-id="${esc(l.id)}"`, 'refresh-cw') : ''}</div>
     <div class="feedTime"><b>${num(l.count)}</b> domeinen <small>${l.updated && !S.demo ? 'Gescand op ' : ''}${stamp(l.updated)}</small></div>
     <input aria-label="Altijd actief: ${esc(l.name)}" title="Altijd actief, los van tijdschema’s" class="switch" type="checkbox" data-toggle="${esc(l.id)}" ${checked(l.enabled)}${disabled(pendingToggles.has(l.id))}>
     ${remove('list', l.id, l.name)}</div>`
@@ -1406,7 +1407,7 @@ function addListDialog() {
   }
   modal(
     'Blokkeerlijst toevoegen',
-    `<label class="field">Naam<input name="name" required maxlength="64" placeholder="Bijv. Extra phishinglijst"></label><label class="field">Directe HTTPS-link<input name="url" required type="url" placeholder="https://voorbeeld.nl/hosts.txt" maxlength="1024" spellcheck="false"><small>Openbaar tekstbestand. Geen sleutels of inloggegevens in de link. Maximaal 24 MiB.</small></label><label class="field">Categorie<select name="category">${opts({ general: 'Algemene lijst', security: 'Veiligheid · algemeen', threat: 'Dreigingsinformatie', adult: 'Volwassen inhoud', gambling: 'Gokken', social: 'Sociale netwerken', piracy: 'Piraterij en illegale streaming' }, 'general')}</select><small>De categorie kan via een beleidsprofiel alleen op ingestelde tijden actief zijn.</small></label><label class="field">Markering<select name="kind">${opts({ general: 'Algemene blokkade', security: 'Veiligheidsmelding in dashboard' }, 'general')}</select><small>Kies Veiligheidsmelding alleen voor een bron over phishing/malware. Dit label verandert niets aan de blocklistmatching.</small></label><label class="checkboxLine"><input type="checkbox" name="enabled" checked> Altijd actief, ook buiten een tijdschema</label><small>Als je dit uitzet, wordt de feed alleen gebruikt door een actief profiel dat de gekozen categorie bevat.</small>`,
+    `<label class="field">Naam<input name="name" required maxlength="64" placeholder="Bijv. Extra phishinglijst"></label><label class="field">Directe HTTPS-link<input name="url" required type="url" placeholder="https://voorbeeld.nl/hosts.txt" maxlength="1024" spellcheck="false"><small>Openbaar tekstbestand. Geen sleutels of inloggegevens in de link. Maximaal 24 MiB per bestand en 3 miljoen lijstregels in totaal.</small></label><label class="field">Categorie<select name="category">${opts({ general: 'Algemene lijst', security: 'Veiligheid · algemeen', threat: 'Dreigingsinformatie', adult: 'Volwassen inhoud', gambling: 'Gokken', social: 'Sociale netwerken', piracy: 'Piraterij en illegale streaming' }, 'general')}</select><small>De categorie kan via een beleidsprofiel alleen op ingestelde tijden actief zijn.</small></label><label class="field">Markering<select name="kind">${opts({ general: 'Algemene blokkade', security: 'Veiligheidsmelding in dashboard' }, 'general')}</select><small>Kies Veiligheidsmelding alleen voor een bron over phishing/malware. Dit label verandert niets aan de blocklistmatching.</small></label><label class="checkboxLine"><input type="checkbox" name="enabled" checked> Altijd actief, ook buiten een tijdschema</label><small>Als je dit uitzet, wordt de feed alleen gebruikt door een actief profiel dat de gekozen categorie bevat.</small>`,
     'Toevoegen',
     (x) => commit('list', { ...x, enabled: x.enabled === 'on' }, 'Lijst toegevoegd. De download start op de achtergrond.')
   );
@@ -1748,6 +1749,9 @@ document.addEventListener('click', async (e) => {
         }
         await load(true);
         toast('GitHub-update gestart. Volg de fasen en voortgang hieronder; tijdens de herstart kan het dashboard kort niet bereikbaar zijn.');
+        break;
+      case 'retry-list':
+        await commit('refresh', { id: button.dataset.id }, 'Deze lijst wordt opnieuw geladen.');
         break;
       case 'update-lists':
         if (S.demo) toast('De demo gebruikt vaste voorbeeldlijsten.');

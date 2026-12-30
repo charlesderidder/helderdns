@@ -410,10 +410,16 @@ func selfTestHTTPSBlockPage(dir string) error {
 		}
 	}
 	if host == "" {
-		for name := range p.byName {
-			if p.Settings.showPortal(p.check(name, clientIP.String())) {
-				host = name
-				break
+	findHost:
+		for _, src := range p.sources {
+			if p.Settings.Response == "smart" && src.Silent {
+				continue
+			}
+			for name := range src.domains {
+				if p.Settings.showPortal(p.check(name, clientIP.String())) {
+					host = name
+					break findHost
+				}
 			}
 		}
 	}

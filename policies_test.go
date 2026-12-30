@@ -13,7 +13,7 @@ func policyFixture() *policy {
 	}
 	c.Schedules = []PolicySchedule{{ID: "thuis", Name: "Thuis", Enabled: true, DefaultProfile: "standard", Windows: []ScheduleWindow{{Day: int(time.Monday), Start: "22:00", End: "06:00", Profile: "strict"}}}}
 	c.DefaultSchedule = "thuis"
-	return &policy{Config: c, sources: map[string][]*source{"risk.example": {{Name: "Adult feed", Category: "adult"}}}, rules: map[string]Rule{"/risk.example": {Domain: "risk.example", Action: "allow", Sub: true}}}
+	return &policy{Config: c, sources: []*source{{Name: "Adult feed", Category: "adult", domains: map[string]struct{}{"risk.example": {}}}}, rules: map[string]Rule{"/risk.example": {Domain: "risk.example", Action: "allow", Sub: true}}}
 }
 
 func TestPolicyScheduleUsesAmsterdamTimeAndSpansMidnight(t *testing.T) {
@@ -82,7 +82,8 @@ func TestPolicyProfileCategoryAndAllowPrecedence(t *testing.T) {
 func TestCategoryFeedOnlyBlocksDuringAssignedSchedule(t *testing.T) {
 	s := testStore(t)
 	f := Feed{Name: "Test volwassen inhoud", URL: "https://example.com/adult.txt", Kind: "general", Category: "adult", Enabled: false}
-	must(t, s.addFeed(f))
+	_, err := s.addFeed(f)
+	must(t, err)
 	var added Feed
 	for _, candidate := range s.cur.Load().Lists {
 		if candidate.URL == f.URL {

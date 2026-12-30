@@ -23,9 +23,9 @@ import (
 var buildCommit = "unknown"
 
 const (
-	version      = "1.7.8"
+	version      = "1.7.9"
 	maxFeeds     = 13
-	maxNames     = 1200000
+	maxNames     = 3_000_000
 	fakeFeedURL  = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/fake.txt"
 	fakeFeedName = "HaGeZi · Fake-domeinen"
 )
@@ -254,6 +254,8 @@ func (s *Settings) validate() error {
 }
 
 type source struct {
+	ID       string
+	domains  map[string]struct{}
 	Silent   bool
 	Name     string
 	Security bool
@@ -262,10 +264,10 @@ type source struct {
 }
 type policy struct {
 	Config
-	byName  map[string]*source
-	sources map[string][]*source
-	rules   map[string]Rule
-	records map[string]string
+	nameCount int
+	sources   []*source
+	rules     map[string]Rule
+	records   map[string]string
 }
 
 // Writers serialize mutations and publish an immutable snapshot; the DNS path
@@ -336,7 +338,7 @@ func openStore(dir string) (*store, error) {
 		c.Lists = append(c.Lists, Feed{ID: rand.Text(), Name: fakeFeedName, URL: fakeFeedURL, Kind: "security", Category: "security", Enabled: true})
 		changed = true
 	}
-	p, err := s.compile(c, nil)
+	p, err := s.compile(c, nil, "")
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +350,19 @@ func openStore(dir string) (*store, error) {
 	s.cur.Store(p)
 	return s, nil
 }
-func (s *store) compile(c Config, reuse *policy) (*policy, error) {
+
+// Each feed owns an immutable index. Count a name once across overlapping
+// lists without walking the unchanged indexes when a feed is added.
+func (p *policy) containsDomain(name string) bool {
+	for _, src := range p.sources {
+		if _, ok := src.domains[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *store) compile(c Config, reuse *policy, changed string) (*policy, error) {
 	if err := validatePolicyConfig(&c); err != nil {
 		return nil, err
 	}
@@ -360,13 +374,33 @@ func (s *store) compile(c Config, reuse *policy) (*policy, error) {
 		p.records[r.Domain] = r.IP
 	}
 	if reuse != nil {
-		p.byName, p.sources = reuse.byName, reuse.sources
-		return p, nil
+		p.nameCount = reuse.nameCount
+		if changed == "" || slices.ContainsFunc(c.Lists, func(f Feed) bool { return f.ID == changed && f.Error != "" }) {
+			p.sources = reuse.sources
+			return p, nil
+		}
+		// Remove only the previous version of this feed from the new snapshot.
+		var replaced *source
+		for _, src := range reuse.sources {
+			if src.ID == changed {
+				replaced = src
+			} else {
+				p.sources = append(p.sources, src)
+			}
+		}
+		if replaced != nil {
+			for name := range replaced.domains {
+				if !p.containsDomain(name) {
+					p.nameCount--
+				}
+			}
+		}
 	}
-	p.byName = map[string]*source{}
-	p.sources = map[string][]*source{}
 	needed := c.activeCategories()
-	for _, f := range c.Lists {
+	for i, f := range c.Lists {
+		if reuse != nil && f.ID != changed {
+			continue
+		}
 		if (!f.Enabled && !needed[f.Category]) || f.Count == 0 {
 			continue
 		}
@@ -375,15 +409,18 @@ func (s *store) compile(c Config, reuse *policy) (*policy, error) {
 			return nil, err
 		}
 		silent := f.SmartResponse == "nxdomain" || (f.SmartResponse == "" && f.Category == "general" && f.Kind != "security")
-		src := &source{Name: f.Name, Security: f.Kind == "security", Category: f.Category, Always: f.Enabled, Silent: silent}
+		src := &source{ID: f.ID, domains: make(map[string]struct{}, min(f.Count, maxNames)), Name: f.Name, Security: f.Kind == "security", Category: f.Category, Always: f.Enabled, Silent: silent}
 		sc := bufio.NewScanner(file)
 		for sc.Scan() {
 			x := sc.Text()
-			p.sources[x] = append(p.sources[x], src)
-			if old := p.byName[x]; old == nil || src.Security && !old.Security || src.Always && !old.Always {
-				p.byName[x] = src
+			if _, duplicate := src.domains[x]; duplicate {
+				continue
 			}
-			if len(p.sources) > maxNames {
+			src.domains[x] = struct{}{}
+			if !p.containsDomain(x) {
+				p.nameCount++
+			}
+			if p.nameCount > maxNames || len(src.domains) > maxNames {
 				file.Close()
 				return nil, errors.New("te veel unieke domeinen in actieve beleidslijsten")
 			}
@@ -392,10 +429,25 @@ func (s *store) compile(c Config, reuse *policy) (*policy, error) {
 		if err = sc.Err(); err != nil {
 			return nil, err
 		}
+		// Keep the configured order for policy precedence after a refresh.
+		pos := len(p.sources)
+		if reuse != nil {
+			pos = 0
+			for _, earlier := range c.Lists[:i] {
+				if pos < len(p.sources) && p.sources[pos].ID == earlier.ID {
+					pos++
+				}
+			}
+		}
+		p.sources = slices.Insert(p.sources, pos, src)
 	}
 	return p, nil
 }
 func (s *store) update(reindex bool, mutate func(*Config) error) error {
+	return s.updateIndex(reindex, "", mutate)
+}
+
+func (s *store) updateIndex(reindex bool, changed string, mutate func(*Config) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old := s.cur.Load()
@@ -414,7 +466,7 @@ func (s *store) update(reindex bool, mutate func(*Config) error) error {
 	if reindex {
 		reuse = nil
 	}
-	p, err := s.compile(next, reuse)
+	p, err := s.compile(next, reuse, changed)
 	if err != nil {
 		return err
 	}
@@ -587,7 +639,10 @@ func (p *policy) checkAt(name, client string, now time.Time) decision {
 	}
 	var match *source
 	for d := name; strings.Contains(d, "."); d = parent(d) {
-		for _, src := range p.sources[d] {
+		for _, src := range p.sources {
+			if _, ok := src.domains[d]; !ok {
+				continue
+			}
 			if !src.Always && !slices.Contains(profile.Categories, src.Category) {
 				continue
 			}

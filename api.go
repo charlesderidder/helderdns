@@ -567,7 +567,7 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		update := a.updateProgress()
 		updating := len(feedStatus) > 0 || update.active()
-		data = map[string]any{"config": p.Config, "version": version, "buildCommit": buildCommit, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": updating, "feedStatus": feedStatus, "updateProgress": update, "github": a.github.Load(), "names": len(p.byName), "ips": ips, "portalIP": portalIP, "blockCAFingerprint": caFingerprint, "httpsPortalListening": a.blockTLS.Load() != nil, "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "backup": a.backupStatus(), "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
+		data = map[string]any{"config": p.Config, "version": version, "buildCommit": buildCommit, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": updating, "feedStatus": feedStatus, "updateProgress": update, "github": a.github.Load(), "names": p.nameCount, "ips": ips, "portalIP": portalIP, "blockCAFingerprint": caFingerprint, "httpsPortalListening": a.blockTLS.Load() != nil, "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "backup": a.backupStatus(), "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
 	case "/api/users":
 		if a.demo {
 			data = []accountSummary{}
@@ -808,9 +808,10 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 			if x.Enabled != nil {
 				feed.Enabled = *x.Enabled
 			}
-			err = a.cfg.addFeed(feed)
+			var id string
+			id, err = a.cfg.addFeed(feed)
 			if err == nil {
-				a.requestRefresh()
+				a.queueFeeds(id, true)
 			}
 		}
 	case "/api/list-response":
@@ -836,7 +837,23 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	case "/api/refresh":
-		a.requestRefresh()
+		var x struct {
+			ID string `json:"id"`
+		}
+		if r.ContentLength != 0 {
+			if err = decode(r, &x); err != nil {
+				return err
+			}
+		}
+		if x.ID != "" {
+			c := a.cfg.cur.Load().Config
+			if !slices.ContainsFunc(c.Lists, func(f Feed) bool {
+				return f.ID == x.ID && (f.Enabled || c.categoryUsed(f.Category))
+			}) {
+				return errors.New("onbekende of inactieve lijst")
+			}
+		}
+		a.queueFeeds(x.ID, true)
 	case "/api/delete":
 		var x struct {
 			Kind string `json:"kind"`
