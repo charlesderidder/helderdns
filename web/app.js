@@ -38,6 +38,7 @@ const pages = {
   beleid: ['Profielen & schema’s', 'calendar-days'],
   lijsten: ['Blokkeerlijsten', 'list-checks'],
   lokaal: ['Lokale DNS', 'network'],
+  updates: ['Updates', 'download'],
   instellingen: ['Instellingen', 'settings'],
 };
 const ranges = {
@@ -100,8 +101,7 @@ let S,
   searchTimer,
   insidePlot = false;
 let showAllowed = true,
-  showBlocked = true,
-  githubState = null;
+  showBlocked = true;
 const dialog = $('#modal');
 document.addEventListener('load', (event) => {
   if (event.target instanceof HTMLImageElement && event.target.classList.contains('faviconImage')) event.target.classList.add('loaded');
@@ -214,7 +214,7 @@ async function request(path, body) {
   try {
     res = await fetch('/api/' + path, options);
   } catch {
-    throw Error('Geen verbinding met HelderDNS.');
+    throw new Error('Geen verbinding met HelderDNS.', { cause: 'offline' });
   }
   if (res.status === 401 && path !== 'login') {
     showLogin();
@@ -274,10 +274,12 @@ window.addEventListener('popstate', (e) =>
 function sidebar() {
   $('#nav').innerHTML = Object.entries(pages)
     .map(([k, [text, icon]]) => {
+      const update = k === 'updates' && availableUpdate();
+      const hint = update ? `HelderDNS ${esc(update)} kan worden gedownload.` : '';
       const section = k === 'overzicht' ? 'Inzicht' : k === 'regels' ? 'Beheer' : '';
       return (
         (section ? `<div class="navTitle">${section.toUpperCase()}</div>` : '') +
-        `<a href="#${k}" class="navlink${k === page ? ' active' : ''}" data-action="nav" data-to="${k}" ${k === page ? 'aria-current="page"' : ''}>${ic(icon, 19)}${text}</a>`
+        `<a href="#${k}" class="navlink${k === page ? ' active' : ''}" data-action="nav" data-to="${k}" ${hint ? `title="${hint}" aria-label="Updates. ${hint}"` : ''} ${k === page ? 'aria-current="page"' : ''}>${ic(icon, 19)}${text}${update ? '<span class="updateDot" aria-hidden="true"></span>' : ''}</a>`
       );
     })
     .join('');
@@ -1049,79 +1051,63 @@ function updateProgressMarkup(progress = { state: 'idle' }) {
   const failed = progress.state === 'failed', succeeded = progress.state === 'succeeded';
   return `<section class="panel pad stack updateProgressPanel"><div class="feedName"><h3>${failed ? 'Update mislukt' : succeeded ? 'Update afgerond' : 'GitHub-update in uitvoering'}</h3>${chip(`${value}%`, failed ? 'red' : succeeded ? 'green' : 'blue')}</div><progress class="updateProgressBar" max="100" value="${value}"></progress><small>De balk volgt updatefasen; compileren kan binnen een fase even stil lijken te staan.</small><p>${esc(progress.message || 'Status wordt opgehaald…')}</p><small>Fase: ${esc(progress.phase || 'onbekend')}${progress.target ? ` · bron: ${esc(progress.target)}` : ''}${progress.updatedAt ? ` · bijgewerkt ${stamp(progress.updatedAt)}` : ''}</small>${failed ? '<small>Bekijk in de LXC: <code>journalctl -u helderdns-update.service</code> en <code>journalctl -u helderdns -n 50</code>.</small>' : ''}</section>`;
 }
-function maintenancePanel() {
-  return maintenancePanelCompact();
+function availableUpdate() {
+  const gh = S?.github;
+  if (S?.demo || !gh?.updateAvailable || !gh.availableVersion || gh.currentVersion !== S.version) return '';
+  return gh.availableVersion.replace(/^v/, '') === S.version ? '' : gh.availableVersion;
 }
-function maintenancePanelCompact() {
-  const b = S.backup || {};
-  const gh = githubState;
-  const availableVersion = gh?.availableVersion || '';
-  const checkText = gh?.updateAvailable ? notice('Er is een update beschikbaar.', 'good') : '';
-  const githubValue = availableVersion || (gh?.updateAvailable ? 'Nieuwe code' : gh ? 'Gecontroleerd' : 'Nog niet gecontroleerd');
-  const githubTone = availableVersion ? 'green' : gh?.updateAvailable ? 'blue' : 'violet';
-  const progressPanel = updateProgressMarkup(S.updateProgress);
-  const updateButton = btn('github-update', 'download', 'GitHub-update uitvoeren', gh?.updateAvailable ? 'primary' : '', disabled(S.updating));
-  const controls = S.demo
+
+function updatesPanel() {
+  const gh = S.github;
+  const available = availableUpdate();
+  const running = ['queued', 'running'].includes(S.updateProgress?.state);
+  const githubVersion = available || (gh?.githubVersion ? 'v' + gh.githubVersion : '–');
+  const status = S.demo
     ? notice('Updatecontrole en bijwerken zijn uitgeschakeld in deze demo.')
-    : S.user.role === 'admin'
-      ? `<div class="actions">${btn('github-check', 'refresh-cw', 'Controleer GitHub')}${updateButton}</div>`
-      : notice('Alleen een beheerder kan GitHub controleren of bijwerken.');
-  return `<section class="panel pad stack">${titleRow('Systeemstatus & herstel', chip('v' + esc(S.version), 'blue'), 'server')}
-    <div class="three">${mini('server', 'blue', 'Geinstalleerde versie', 'v' + esc(S.version))}${mini('github', githubTone, 'GitHub-controle', githubValue)}${mini('hard-drive', 'green', 'Configuratieback-up', b.lastCreated ? stamp(b.lastCreated) : 'Nog niet gemaakt')}</div>
-    <div id="githubStatus">${checkText}</div>
-    ${controls}<div id="updateProgressSlot">${progressPanel}</div>
-    <small>Een stabiele tag wordt alleen als release aangeboden als de broncodeversie in die tag met de tagnaam overeenkomt. De updatehelper voorkomt een automatische downgrade, bewaart de configuratie en herstart de service kort.</small>
-    <div class="divider"></div>${titleRow('Back-upstatus', '', 'hard-drive')}
-    <p>Laatste back-up gegenereerd: <b>${b.lastCreated ? stamp(b.lastCreated) : 'nog niet'}</b>. Laatste configuratieherstel: <b>${b.lastRestored ? stamp(b.lastRestored) : 'nog niet'}</b>.</p>
-    <small>Maak voor een update een versleutelde configuratieback-up en bewaar het wachtwoord apart.</small>
-    <div class="actions">${navLink('instellingen', 'Back-up maken of configuratie herstellen')}</div>
+    : gh?.checkFailed
+      ? notice('GitHub is niet bereikbaar. De laatste geslaagde controle blijft zichtbaar.', 'warn')
+      : !gh
+        ? notice('GitHub controleren…')
+        : available
+          ? notice(`HelderDNS ${esc(available)} kan worden gedownload.`, 'good')
+          : notice('Er is geen nieuwere versie beschikbaar.');
+  const controls = !S.demo && S.user.role === 'admin'
+    ? `<div class="actions">${btn('github-check', 'refresh-cw', 'Controleer GitHub', '', disabled(running))}${btn('github-update', 'download', 'GitHub-update uitvoeren', available ? 'primary' : '', disabled(S.updating || (!available && !gh?.checkFailed)))}</div>`
+    : '';
+  return `<section class="panel pad stack">
+    ${titleRow('Versiecontrole', '', 'server')}
+    <div class="two">${mini('server', 'blue', 'Geïnstalleerde versie', 'v' + S.version)}${mini('download', available ? 'green' : 'blue', 'GitHub-versie', githubVersion)}</div>
+    ${status}
+    ${gh?.tagVersionMismatch ? notice('De versie in de nieuwste tag komt niet overeen met de broncode. Deze tag wordt overgeslagen.', 'warn') : ''}
+    ${S.demo ? '' : `<small>HelderDNS controleert elk uur op updates.${gh?.checkedAt ? ' Laatste geslaagde controle op ' + stamp(gh.checkedAt) + '.' : ''}</small>`}
+    ${controls}
+    ${!S.demo && S.user.role === 'admin' && !running && S.updating ? notice('Bijwerken kan zodra de domeinscan is afgerond.') : ''}
+    <div id="updateProgressSlot">${updateProgressMarkup(S.updateProgress)}</div>
+    ${S.demo ? '' : '<small>Tijdens de installatie herstart HelderDNS kort. Daarna moet je mogelijk opnieuw inloggen.</small>'}
   </section>`;
 }
-function maintenancePanelVerbose() {
+
+function backupTimes() {
   const b = S.backup || {};
-  const gh = githubState;
-  let checkText = 'Nog niet gecontroleerd.';
-  if (gh?.disabled) checkText = 'Uitgeschakeld in de demo.';
-  else if (gh) {
-    const conclusion = gh.tagVersionMismatch
-      ? `tagbron is niet versiezuiver (${esc(gh.latestTag || '')} bevat v${esc(gh.tagSourceVersion || 'onbekend')})`
-      : gh.tagUpdateAvailable
-        ? 'nieuwere stabiele tag beschikbaar'
-        : gh.mainUpdateAvailable
-        ? gh.commitComparable ? 'GitHub-main bevat een andere commit' : 'nieuwere versie op GitHub main'
-        : gh.versionRecognized
-          ? `Je hebt de laatste versie al (v${esc(S.version)}).`
-          : gh.installedCommit === 'unknown'
-            ? 'build-commit onbekend; versie niet te vergelijken'
-            : 'versie niet herkend; GitHub-update blijft mogelijk';
-    checkText = `Gecontroleerd ${stamp(gh.checkedAt)} · lokaal v${esc(gh.currentVersion || S.version)} (${gh.installedCommit && gh.installedCommit !== 'unknown' ? esc(gh.installedCommit) : 'commit onbekend'}) · GitHub-tag ${gh.latestTag ? `${esc(gh.latestTag)}${gh.tagCommit ? ` (${esc(gh.tagCommit)})` : ''}` : 'geen stabiele tag gevonden'}${gh.tagSourceVersion ? ` · bronversie tag v${esc(gh.tagSourceVersion)}` : ''} · main ${gh.commit ? esc(gh.commit) : ''}${gh.commitDate ? ` · ${esc(new Date(gh.commitDate).toLocaleString('nl-NL'))}` : ''}${gh.githubVersion ? ` · versie main v${esc(gh.githubVersion)}` : ''} · ${conclusion}`;
-  }
-  const progressPanel = updateProgressMarkup(S.updateProgress);
-  const updateButton = btn('github-update', 'download', 'GitHub-update uitvoeren', gh?.updateAvailable ? 'primary' : '', disabled(S.updating));
-  const controls = S.demo
-    ? notice('Updatecontrole en bijwerken zijn uitgeschakeld in deze demo.')
-    : S.user.role === 'admin'
-      ? `<div class="actions">${btn('github-check', 'refresh-cw', 'Controleer GitHub')}${updateButton}</div>`
-      : notice('Alleen een beheerder kan GitHub controleren of bijwerken.');
-  return `<section class="panel pad stack">${titleRow('Systeemstatus & herstel', chip('v' + esc(S.version), 'blue'), 'server')}
-    <div class="three">${mini('server', 'blue', 'Geïnstalleerde versie', 'v' + esc(S.version))}${mini('github', 'violet', 'GitHub-controle', gh?.tagVersionMismatch ? 'Tagversie klopt niet' : gh?.tagUpdateAvailable ? 'Nieuwere tag' : gh?.mainUpdateAvailable ? 'Main wijkt af' : gh ? 'Gecontroleerd' : 'Nog niet gecontroleerd')}${mini('hard-drive', 'green', 'Configuratieback-up', b.lastCreated ? stamp(b.lastCreated) : 'Nog niet gemaakt')}</div>
-    <p class="smaller" id="githubStatus">${checkText}</p>
-    ${controls}<div id="updateProgressSlot">${progressPanel}</div>
-    <small>Een stabiele tag wordt alleen als release aangeboden als de broncodeversie in die tag overeenkomt met de tagnaam. Een verkeerd gelabelde tag wordt gemeld in plaats van als geslaagde update te worden voorgesteld. De updatehelper voorkomt een automatische downgrade, toont elke fase hieronder en bewaart de configuratie. De service wordt herstart; DNS kan tijdens die korte herstart onderbroken zijn. Bij een mislukte upgrade zet de installer de vorige binary en service terug. De knop blijft beschikbaar als geforceerde GitHub-controle, ook als de versieherkenning faalt.</small>
-    <div class="divider"></div>${titleRow('Back-upstatus', '', 'hard-drive')}
-    <p>Laatste back-up gegenereerd: <b>${b.lastCreated ? stamp(b.lastCreated) : 'nog niet'}</b>. Laatste configuratieherstel: <b>${b.lastRestored ? stamp(b.lastRestored) : 'nog niet'}</b>.</p>
-    <small>Deze status registreert het aanmaken op deze installatie; HelderDNS kan niet controleren of je het gedownloade bestand veilig buiten de LXC hebt bewaard. Maak vóór een update een versleutelde configuratieback-up en bewaar het wachtwoord apart.</small>
-    <ol class="smaller"><li><b>Herstel op dezelfde installatie:</b> open Instellingen → Beheer → Configuratie herstellen, kies het <code>.helderdns-backup</code>-bestand en voer het backupwachtwoord in. Dit vervangt de DNS-configuratie en regels; accounts, DNS-logboek en certificaten worden niet vervangen.</li><li><b>Herstel na een kapotte update:</b> gebruik in de LXC <code>journalctl -u helderdns-update.service</code> en <code>journalctl -u helderdns -n 50</code>. De updater probeert de vorige binary terug te zetten; start zo nodig met <code>systemctl restart helderdns</code>.</li><li><b>Volledig systeemherstel:</b> herstel de volledige Proxmox-LXC-back-up. De configuratie-export bevat geen accounts, DNS-historie of TLS-certificaten.</li></ol>
-    <div class="actions">${navLink('instellingen', 'Back-up maken of configuratie herstellen')}</div>
+  return pair('Laatste configuratieback-up', b.lastCreated ? stamp(b.lastCreated) : 'Nog niet gemaakt') +
+    pair('Laatste configuratieherstel', b.lastRestored ? stamp(b.lastRestored) : 'Nog niet hersteld');
+}
+
+function backupPanel(controls = '') {
+  if (S.demo) return '';
+  return `<section class="panel pad stack">${titleRow('Back-upstatus', '', 'hard-drive')}
+    <div id="backupTimes">${backupTimes()}</div>
+    ${controls}
   </section>`;
 }
+
 async function settings() {
   const cfg = S.config.settings;
   const auth = await accountPanel();
   const info = `<section class="panel pad">${titleRow('Serverinformatie', chip(S.demo ? 'Demomodus' : 'Online', S.demo ? 'blue' : 'green'), 'server')}
     <div>${pair('HelderDNS', 'v' + esc(S.version))}${pair('IP-adres', S.ips.map((ip) => esc(ip)).join('<br>') || '–')}${pair('Upstream', esc(S.upstream))}${pair('Cache', num(S.cache) + ' / 8.192')}${pair('Gestart', stamp(S.started))}${pair('Gemiste logregels', num(S.dropped))}</div></section>`;
   if (!S.demo && S.user.role !== 'admin')
-    return `<div class="optionsGrid"><div class="stack">${auth}</div><div class="stack">${info}${notice('Dit account heeft alleen-lezen toegang. Vraag een beheerder om wijzigingen in DNS, filters of accounts.')}</div></div>`;
+    return `<div class="optionsGrid"><div class="stack">${auth}</div><div class="stack">${info}${notice('Dit account heeft alleen-lezen toegang. Vraag een beheerder om wijzigingen in DNS, filters of accounts.')}</div></div>${backupPanel()}`;
   const extensionTokens = S.demo ? '' : extensionTokenPanel(await get('tokens'));
   const dns = `<form id="settings" class="panel pad stack">${titleRow('DNS en filtering', '', 'globe')}
     <label class="field">Upstream DNS-server<select id="upstream" name="upstream">${opts(providers, cfg.upstream)}</select><small>DNS-over-TLS versleutelt de verbinding met de gekozen provider. Daarvoor moet TCP-poort 853 naar buiten open zijn.</small></label>
@@ -1146,10 +1132,10 @@ async function settings() {
     <label class="field">DNS-logboek bewaren<select name="days">${opts({ 0: 'Uit · alle verzoeken wissen', 1: '1 dag', 3: '3 dagen', 7: '7 dagen', 14: '14 dagen', 30: '30 dagen' }, String(cfg.days))}</select><small>Maximaal circa 500.000 verzoeken. Bij een kortere termijn worden oudere vermeldingen ook nu gewist. Zonder logboek zijn er geen statistieken.</small></label>
     <button type="submit" class="btn primary">${ic('save', 16)}Instellingen opslaan</button></form>`;
   const backup = S.demo ? '' : `<div class="stack"><div class="actions">${btn('backup-export', 'download', 'Versleutelde configuratieback-up')}${btn('backup-pick', 'upload', 'Configuratie herstellen')}</div><input id="backupFile" type="file" accept=".helderdns-backup,text/plain" hidden><small>Omvat DNS-instellingen, regels, lokale records, apparaatprofielen, beleidsprofielen, tijdschema’s en lijstconfiguratie. Het bestand is met een eigen wachtwoord versleuteld. DNS-logboek, accounts en TLS-certificaten en de private HTTPS-blokkeer-CA-sleutel zijn geen onderdeel van deze configuratieback-up; bij herstel op een andere LXC moet je diens CA op clients vertrouwen. Lokale logboeken blijven staan (onder de herstelde bewaartermijn) en blokkeellijsten worden opnieuw opgehaald.</small></div>`;
-  const tools = `<section class="panel pad stack">${titleRow('Beheer', '', 'settings-2')}<div class="actions">${btn('cache', 'rotate-ccw', 'Cache legen')}${btn('clear', 'trash-2', 'Logboek wissen', 'danger')}</div><div class="divider"></div>${backup}
+  const tools = `<section class="panel pad stack">${titleRow('Beheer', '', 'settings-2')}<div class="actions">${btn('cache', 'rotate-ccw', 'Cache legen')}${btn('clear', 'trash-2', 'Logboek wissen', 'danger')}</div>
     ${S.demo ? notice('Voorbeeldomgeving zonder DNS-dienst of echte accounts. Wijzigingen zijn tijdelijk. Gebruik geen privégegevens.') : ''}
     <p>Op de MikroTik: geef bij <b>IP → DHCP Server → Networks</b> het vaste IP-adres van HelderDNS op als enige DNS-server voor de clients. Zie <b>installatie.md</b> voor IPv6, updates en herstel.</p></section>`;
-  return `<div class="optionsGrid">${dns}<div class="stack">${info}${extensionTokens}${tools}${auth}</div></div>`;
+  return `<div class="optionsGrid">${dns}<div class="stack">${info}${extensionTokens}${tools}${auth}</div></div>${backupPanel(backup)}`;
 }
 async function renderPage() {
   if (['domeinen', 'logboek', 'veiligheid', 'beleid'].includes(page) && !reportsTab()) {
@@ -1169,7 +1155,6 @@ async function renderPage() {
             )
           : '';
       return (
-        maintenancePanel() +
         first +
         metrics(a) +
         `<div class="charts">${chart(a)}${donut(a.summary)}</div><div class="half">${ranking(a.domains, false)}${ranking(a.devices, true)}</div>` +
@@ -1192,6 +1177,8 @@ async function renderPage() {
       return lists();
     case 'lokaal':
       return records();
+    case 'updates':
+      return updatesPanel();
     case 'instellingen':
       return settings();
   }
@@ -1266,6 +1253,8 @@ async function load(soft = false) {
         'triangle-alert',
         btn('refresh', 'refresh-cw', 'Opnieuw proberen')
       );
+    } else if (['queued', 'running'].includes(S?.updateProgress?.state) && err.cause === 'offline') {
+      showRestartNotice();
     } else if (!soft) {
       $('#content').innerHTML =
         `<div class="panel">${empty('Pagina niet beschikbaar', err.message, 'triangle-alert', btn('refresh', 'refresh-cw', 'Opnieuw proberen'))}</div>`;
@@ -1277,7 +1266,7 @@ async function load(soft = false) {
       pending = false;
       $('#content').removeAttribute('aria-busy');
       $('[data-action="refresh"]')?.classList.remove('spinning');
-      if (page === 'lijsten' && S?.updating)
+      if (['lijsten', 'updates'].includes(page) && S?.updating && !['queued', 'running'].includes(S.updateProgress?.state))
         refreshTimer = setTimeout(() => {
           if (!dialog.open) load(true);
         }, 1000);
@@ -1720,9 +1709,17 @@ document.addEventListener('click', async (e) => {
         break;
       }
       case 'github-check':
-        githubState = await get('github-check');
-        await load();
-        toast(githubState.updateAvailable ? (githubState.availableVersion ? `Nieuwe versie ${githubState.availableVersion} gevonden.` : 'Er is nieuwe code op GitHub beschikbaar.') : 'GitHub-controle afgerond.');
+        button.disabled = true;
+        try {
+          const result = await get('github-check');
+          if (!S || result.currentVersion !== S.version) break;
+          S.github = result;
+          sidebar();
+          if (page === 'updates') $('#content').innerHTML = updatesPanel();
+          toast(availableUpdate() ? 'Nieuwe versie ' + availableUpdate() + ' gevonden.' : 'Geen nieuwere versie gevonden.');
+        } finally {
+          button.disabled = false;
+        }
         break;
       case 'github-update':
         if (S.demo) { toast('Bijwerken is uitgeschakeld in de demo.', true); break; }
@@ -1760,6 +1757,10 @@ document.addEventListener('click', async (e) => {
             setTimeout(() => URL.revokeObjectURL(url), 1000);
             dialog.close();
             toast('Versleutelde configuratieback-up gedownload.');
+            if (S && result.status && $('#backupTimes')) {
+              S.backup = result.status;
+              $('#backupTimes').innerHTML = backupTimes();
+            }
           }
         );
         break;
@@ -1945,17 +1946,50 @@ setInterval(() => {
   )
     load(true);
 }, 12000);
-setInterval(() => {
-  if (!S || pending || dialog.open || document.hidden || insidePlot || document.body.classList.contains('menuOpen') || document.activeElement?.matches('input,select')) return;
-  if (!['queued', 'running'].includes(S.updateProgress?.state)) return;
-  request('update-progress').then((progress) => {
-    S.updateProgress = progress;
-    const active = ['queued', 'running'].includes(progress.state);
-    const slot = $('#updateProgressSlot');
-    if (slot) slot.innerHTML = updateProgressMarkup(progress);
-    const button = $('[data-action="github-update"]');
-    if (button) button.disabled = active;
-  }).catch(() => {});
+function showRestartNotice() {
+  const slot = $('#updateProgressSlot');
+  if (slot) slot.innerHTML = updateProgressMarkup(S.updateProgress) +
+    notice('Verbinding tijdelijk onderbroken tijdens de update. HelderDNS probeert opnieuw verbinding te maken.');
+}
+
+// Only the server contacts GitHub. Refresh the cached result without
+// replacing form fields on other pages.
+let nextStatusCheck = 0, checkingStatus = false;
+setInterval(async () => {
+  if (!loaded || !S || S.demo || pending || checkingStatus || document.hidden) return;
+  const state = S;
+  const running = ['queued', 'running'].includes(state.updateProgress?.state);
+  if (!running && state.github && Date.now() < nextStatusCheck) return;
+  checkingStatus = true;
+  try {
+    if (running) {
+      const progress = await request('update-progress');
+      if (state !== S) return;
+      state.updateProgress = progress;
+      const slot = $('#updateProgressSlot');
+      if (slot) slot.innerHTML = updateProgressMarkup(progress);
+      if (!['queued', 'running'].includes(progress.state)) {
+        nextStatusCheck = 0;
+        if (page === 'updates' || page === 'lijsten') await load(true);
+      }
+    } else {
+      nextStatusCheck = Date.now() + 60000;
+      const result = await request('github-status');
+      if (state !== S) return;
+      if (result.version !== S.version) {
+        if (page === 'updates') await load(true);
+        return;
+      }
+      if (result.github?.checkedAt === S.github?.checkedAt && result.github?.checkFailed === S.github?.checkFailed) return;
+      S.github = result.github;
+      sidebar();
+      if (page === 'updates' && !pending) $('#content').innerHTML = updatesPanel();
+    }
+  } catch {
+    if (running && state === S) showRestartNotice();
+  } finally {
+    checkingStatus = false;
+  }
 }, 2000);
 setInterval(() => {
   if (!S || !paused() || pending) return;

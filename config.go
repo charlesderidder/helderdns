@@ -23,7 +23,7 @@ import (
 var buildCommit = "unknown"
 
 const (
-	version      = "1.7.6"
+	version      = "1.7.7"
 	maxFeeds     = 13
 	maxNames     = 1200000
 	fakeFeedURL  = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/fake.txt"

@@ -275,6 +275,7 @@ func (a *app) serve(parent context.Context) error {
 		}
 		crt, key := certFiles(a.cfg.dir)
 		go func() { failures <- web.ServeTLS(ln, crt, key) }()
+		go a.githubLoop(ctx)
 		go func() { defer close(workerDone); a.feedLoop(ctx) }()
 		log.Printf("HelderDNS %s · DNS %s (UDP/TCP), HTTP-blokkade :80, HTTPS-dashboard %s", version, dnsAddr, addr)
 	} else {

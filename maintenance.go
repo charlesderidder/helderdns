@@ -24,7 +24,8 @@ type backupStatus struct {
 }
 
 type githubStatus struct {
-	CurrentVersion      string `json:"currentVersion"`
+	CheckFailed    bool   `json:"checkFailed,omitempty"`
+	CurrentVersion string `json:"currentVersion"`
 	// AvailableVersion is set only for a numerically newer, version-consistent
 	// release. The dashboard must never present a branch name or commit as a
 	// release version.
@@ -195,37 +196,67 @@ func (a *app) checkGitHub(ctx context.Context) (githubStatus, error) {
 		return status, err
 	}
 	status.GitHubVersion = githubMainVersion
-	current, currentOK := numericVersion(version)
-	mainVersion, mainOK := numericVersion(status.GitHubVersion)
-	if currentOK && mainOK && compareNumericVersion(mainVersion, current) > 0 {
-		status.MainUpdateAvailable = true
-	}
-	if buildCommitPattern.MatchString(buildCommit) {
-		status.CommitComparable = true
-		if !strings.EqualFold(buildCommit, commit.SHA) {
-			status.MainUpdateAvailable = true
-		}
-	}
+	status.CommitComparable = buildCommitPattern.MatchString(buildCommit)
 	if status.LatestTag != "" {
 		sourceVersion, sourceErr := githubSourceVersion(ctx, status.LatestTag)
-		if sourceErr == nil {
-			status.TagSourceVersion = sourceVersion
+		if sourceErr != nil {
+			return status, sourceErr
 		}
-		tagVersion, tagOK := numericVersion(status.LatestTag)
-		_, sourceOK := numericVersion(status.TagSourceVersion)
-		status.TagVersionMismatch = !stableTagMatchesSource(status.LatestTag, status.TagSourceVersion)
-		status.VersionRecognized = currentOK && tagOK && sourceOK && !status.TagVersionMismatch
-		status.TagUpdateAvailable = status.VersionRecognized && compareNumericVersion(tagVersion, current) > 0
-	} else {
-		status.VersionRecognized = currentOK && mainOK
+		status.TagSourceVersion = sourceVersion
 	}
-	status.UpdateAvailable = status.TagUpdateAvailable || status.MainUpdateAvailable
-	status.UpdateTarget = "main"
-	if status.TagUpdateAvailable {
-		status.UpdateTarget = status.LatestTag
-	}
-	status.AvailableVersion = availableGitHubVersion(status.CurrentVersion, status.GitHubVersion, status.LatestTag, status.TagUpdateAvailable)
+	status.resolveUpdate()
 	return status, nil
+}
+
+// A different commit at the same version is not a newer release.
+func (s *githubStatus) resolveUpdate() {
+	current, currentOK := numericVersion(s.CurrentVersion)
+	main, mainOK := numericVersion(s.GitHubVersion)
+	tag, tagOK := numericVersion(s.LatestTag)
+	s.TagVersionMismatch = s.LatestTag != "" && !stableTagMatchesSource(s.LatestTag, s.TagSourceVersion)
+	s.VersionRecognized = currentOK && mainOK && !s.TagVersionMismatch
+	s.TagUpdateAvailable = currentOK && tagOK && !s.TagVersionMismatch && compareNumericVersion(tag, current) > 0
+	s.MainUpdateAvailable = currentOK && mainOK && compareNumericVersion(main, current) > 0
+	s.AvailableVersion = availableGitHubVersion(s.CurrentVersion, s.GitHubVersion, s.LatestTag, s.TagUpdateAvailable)
+	s.UpdateAvailable = s.AvailableVersion != ""
+	s.UpdateTarget = ""
+	if s.TagUpdateAvailable {
+		s.UpdateTarget = s.LatestTag
+	} else if s.MainUpdateAvailable {
+		s.UpdateTarget = "main"
+	}
+}
+
+func (a *app) refreshGitHub(ctx context.Context) (githubStatus, error) {
+	if !a.githubMu.TryLock() {
+		return githubStatus{}, errors.New("GitHub-controle is al bezig")
+	}
+	defer a.githubMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	status, err := a.checkGitHub(ctx)
+	if err != nil {
+		status = githubStatus{CurrentVersion: version}
+		if previous := a.github.Load(); previous != nil {
+			status = *previous
+		}
+		status.CheckFailed = true
+	}
+	a.github.Store(&status)
+	return status, err
+}
+
+func (a *app) githubLoop(ctx context.Context) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		_, _ = a.refreshGitHub(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func availableGitHubVersion(current, main, latestTag string, tagUpdateAvailable bool) string {
@@ -303,6 +334,12 @@ func compareNumericVersion(a, b []int) int {
 	return 0
 }
 
+// The oneshot unit stays in "activating" during installation. Its progress
+// file survives the service restart and already handles stale updates.
+func (p updateProgress) active() bool {
+	return p.State == "queued" || p.State == "running"
+}
+
 func (a *app) updateProgress() updateProgress {
 	idle := updateProgress{State: "idle", Message: "Nog geen GitHub-update uitgevoerd."}
 	data, err := os.ReadFile(a.cfg.dir + "/update-status.json")
@@ -357,28 +394,5 @@ func (a *app) requestGitHubUpdate(ctx context.Context) error {
 		_ = a.setUpdateProgress(updateProgress{State: "failed", Phase: "start", Progress: 0, Message: "Updatehelper kon niet starten. Controleer helderdns-update.service.", Target: "latest"})
 		return fmt.Errorf("GitHub-update kon niet worden gestart: %s", text)
 	}
-	go func() {
-		deadline := time.Now().Add(30 * time.Minute)
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for time.Now().Before(deadline) {
-			<-ticker.C
-			check, stop := context.WithTimeout(context.Background(), 3*time.Second)
-			active := exec.CommandContext(check, "systemctl", "is-active", "--quiet", "helderdns-update.service").Run() == nil
-			stop()
-			if !active {
-				p := a.updateProgress()
-				if p.State == "queued" || p.State == "running" {
-					if p.UpdatedAt > 0 && time.Since(time.Unix(p.UpdatedAt, 0)) <= 20*time.Second {
-						continue
-					}
-					_ = a.setUpdateProgress(updateProgress{State: "failed", Phase: "start", Progress: p.Progress, Message: "Updatehelper is gestopt voordat hij een resultaat rapporteerde. Controleer helderdns-update.service.", Target: p.Target})
-				}
-				a.updating.Store(false)
-				return
-			}
-		}
-		a.updating.Store(false)
-	}()
 	return nil
 }

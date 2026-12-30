@@ -40,7 +40,8 @@ type app struct {
 	start           time.Time
 	refresh         chan struct{}
 	feeds           feedQueue
-	updating        atomic.Bool
+	github          atomic.Pointer[githubStatus]
+	githubMu        sync.Mutex
 	mutate          sync.Mutex
 	maintenanceMu   sync.Mutex
 }
@@ -422,7 +423,7 @@ func (a *app) exportBackupAPI(w http.ResponseWriter, r *http.Request) {
 		log.Printf("back-upstatus opslaan: %v", err)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	jsonOut(w, 200, map[string]string{"backup": backup})
+	jsonOut(w, 200, map[string]any{"backup": backup, "status": a.backupStatus()})
 }
 
 func (a *app) restoreBackupAPI(w http.ResponseWriter, r *http.Request) {
@@ -565,8 +566,8 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 			caFingerprint = ca.fingerprint()
 		}
 		update := a.updateProgress()
-		updating := len(feedStatus) > 0 || a.updating.Load() || update.State == "queued" || update.State == "running"
-		data = map[string]any{"config": p.Config, "version": version, "buildCommit": buildCommit, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": updating, "feedStatus": feedStatus, "updateProgress": update, "names": len(p.byName), "ips": ips, "portalIP": portalIP, "blockCAFingerprint": caFingerprint, "httpsPortalListening": a.blockTLS.Load() != nil, "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "backup": a.backupStatus(), "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
+		updating := len(feedStatus) > 0 || update.active()
+		data = map[string]any{"config": p.Config, "version": version, "buildCommit": buildCommit, "demo": a.demo, "started": a.start.Unix(), "now": time.Now().Unix(), "updating": updating, "feedStatus": feedStatus, "updateProgress": update, "github": a.github.Load(), "names": len(p.byName), "ips": ips, "portalIP": portalIP, "blockCAFingerprint": caFingerprint, "httpsPortalListening": a.blockTLS.Load() != nil, "cache": a.dns.cache.count(), "dropped": a.hist.dropped.Load(), "upstream": p.Settings.provider().name, "backup": a.backupStatus(), "user": map[string]any{"username": user, "role": role, "totpEnabled": mfa}}
 	case "/api/users":
 		if a.demo {
 			data = []accountSummary{}
@@ -575,13 +576,17 @@ func (a *app) readAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/discovery":
 		data = map[string]any{"devices": a.dns.discovery.list(), "lan": env("HD_LAN", privateLAN)}
+	case "/api/github-status":
+		data = map[string]any{"github": a.github.Load(), "version": version}
 	case "/api/github-check":
 		if a.demo {
 			data = map[string]any{"disabled": true, "currentVersion": version}
 		} else {
-			checkCtx, checkCancel := context.WithTimeout(r.Context(), 25*time.Second)
-			defer checkCancel()
-			data, err = a.checkGitHub(checkCtx)
+			data, err = a.refreshGitHub(r.Context())
+			if err != nil {
+				fail(w, http.StatusBadGateway, "GitHub-controle niet gelukt. Probeer het later opnieuw.")
+				return
+			}
 		}
 	case "/api/stats":
 		data, err = a.hist.stats(ctx, f)
@@ -642,13 +647,10 @@ func (a *app) writeAPI(w http.ResponseWriter, r *http.Request) error {
 	case "/api/logout":
 		a.auth.signOut(w, r)
 	case "/api/update":
-		if len(a.feeds.status()) > 0 || !a.updating.CompareAndSwap(false, true) {
+		if len(a.feeds.status()) > 0 || a.updateProgress().active() {
 			return errors.New("er loopt al een update of lijstverversing")
 		}
-		if err = a.requestGitHubUpdate(r.Context()); err != nil {
-			a.updating.Store(false)
-			return err
-		}
+		err = a.requestGitHubUpdate(r.Context())
 	case "/api/password":
 		var x struct {
 			Old      string `json:"old"`

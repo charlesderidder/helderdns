@@ -451,6 +451,14 @@ input:not([type='checkbox']):not([type='radio']) {
   color: #708098;
   stroke-width: 1.8;
 }
+.updateDot {
+  margin-left: auto;
+  flex: 0 0 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 3px rgb(0 156 119 / 12%);
+}
 .navlink:hover {
   background: #f4f7fa;
 }

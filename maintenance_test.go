@@ -75,6 +75,39 @@ func TestLatestStableGitHubTag(t *testing.T) {
 	}
 }
 
+func TestUpdateRequiresNewerVersion(t *testing.T) {
+	for _, tc := range []struct {
+		main, tag, source, want string
+	}{
+		{"1.7.6", "v1.7.6", "1.7.6", ""},
+		{"1.7.5", "v1.7.5", "1.7.5", ""},
+		{"1.7.6", "v1.7.7", "1.7.6", ""},
+		{"1.7.6", "v1.7.7", "1.7.7", "v1.7.7"},
+		{"1.10.0", "v1.7.6", "1.7.6", "v1.10.0"},
+	} {
+		s := githubStatus{CurrentVersion: "1.7.6", InstalledCommit: "aaaaaaaaaaaa", Commit: "bbbbbbbbbbbb",
+			CommitComparable: true, GitHubVersion: tc.main, LatestTag: tc.tag, TagSourceVersion: tc.source}
+		s.resolveUpdate()
+		if s.AvailableVersion != tc.want || s.UpdateAvailable != (tc.want != "") || (s.UpdateTarget != "") != s.UpdateAvailable {
+			t.Errorf("expected %q, got %+v", tc.want, s)
+		}
+	}
+}
+
+func TestProgressSurvivesServiceRestart(t *testing.T) {
+	cfg := testStore(t)
+	p := updateProgress{State: "running", Phase: "restart", Progress: 88, UpdatedAt: time.Now().Add(-time.Minute).Unix()}
+	must(t, saveJSON(cfg.dir+"/update-status.json", p))
+	restarted := &app{cfg: cfg}
+	if got := restarted.updateProgress(); !got.active() || got.Phase != "restart" {
+		t.Fatalf("update interrupted: %+v", got)
+	}
+	must(t, restarted.setUpdateProgress(updateProgress{State: "succeeded", Progress: 100}))
+	if got := restarted.updateProgress(); got.active() || got.State != "succeeded" {
+		t.Fatalf("completion not recognized: %+v", got)
+	}
+}
+
 func TestAvailableGitHubVersion(t *testing.T) {
 	if got := availableGitHubVersion("1.7.4", "1.7.5", "v1.7.5", true); got != "v1.7.5" {
 		t.Fatalf("stable update display = %q", got)
