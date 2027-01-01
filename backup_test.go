@@ -38,6 +38,19 @@ func TestConfigBackupEncryptsAndRoundTrips(t *testing.T) {
 	}
 }
 
+func TestConfigBackupDashboardFiles(t *testing.T) {
+	const password = "a-long-backup-passphrase"
+	encoded, err := makeConfigBackup(defaults(), password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"\\n", "\n", "\r\n"} {
+		if _, err := openConfigBackup(encoded+suffix, password); err != nil {
+			t.Errorf("dashboard file with suffix %q: %v", suffix, err)
+		}
+	}
+}
+
 func TestConfigBackupRejectsWrongPasswordAndTampering(t *testing.T) {
 	encoded, err := makeConfigBackup(defaults(), "a-long-backup-passphrase")
 	if err != nil {

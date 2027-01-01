@@ -1,5 +1,10 @@
 # Release notes van HelderDNS
 
+## v1.8.2 — Configuratieback-ups herstellen
+
+- HelderDNS herkent het onbedoelde achtervoegsel van eerdere dashboarddownloads. Daardoor kun je bestaande back-ups met het oorspronkelijke back-upwachtwoord herstellen.
+- Nieuwe downloads bevatten alleen de versleutelde back-up. De wachtwoordcontrole en integriteitscontrole blijven ongewijzigd.
+
 ## v1.8.1 — Bijwerken bij een GitHub-API-limiet
 
 - De versiecontrole gebruikt nog één GitHub-API-aanvraag. Bij een limiet haalt HelderDNS de tags rechtstreeks via Git op.

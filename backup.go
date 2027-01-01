@@ -78,7 +78,8 @@ func openConfigBackup(encoded, password string) (Config, error) {
 	if len(password) < 12 || len(password) > 128 || len(encoded) > backupMax*2 {
 		return zero, errors.New("backup ongeldig of wachtwoord onjuist")
 	}
-	encoded = strings.TrimSpace(encoded)
+	// Older dashboard downloads ended with a literal backslash and n.
+	encoded = strings.TrimSuffix(strings.TrimSpace(encoded), "\\n")
 	if !strings.HasPrefix(encoded, backupPrefix) {
 		return zero, errors.New("dit is geen HelderDNS-configuratiebackup")
 	}

@@ -1821,7 +1821,7 @@ document.addEventListener('click', async (e) => {
           async (x) => {
             if (x.password !== x.confirm) throw Error('De wachtwoorden komen niet overeen.');
             const result = await request('backup/export', { password: x.password });
-            const blob = new Blob([result.backup + '\\n'], { type: 'application/octet-stream' });
+            const blob = new Blob([result.backup], { type: 'application/octet-stream' });
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
             link.href = url;

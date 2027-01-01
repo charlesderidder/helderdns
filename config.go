@@ -23,7 +23,7 @@ import (
 var buildCommit = "unknown"
 
 const (
-	version      = "1.8.1"
+	version      = "1.8.2"
 	maxFeeds     = 13
 	maxRules     = 5000
 	maxNames     = 3_000_000
